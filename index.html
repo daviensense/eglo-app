@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>EGLO BLE test</title>
+  <style>
+    :root {
+      font: 16px/1.5 "Segoe UI", sans-serif;
+      color: #17212b;
+      background: #f3f6f8;
+    }
+
+    body {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+
+    h1, h2 { line-height: 1.2; }
+    h1 { margin-bottom: 6px; }
+    h2 { font-size: 1.15rem; }
+
+    .card {
+      margin: 18px 0;
+      padding: 18px;
+      border: 1px solid #d5dee5;
+      border-radius: 12px;
+      background: white;
+    }
+
+    .notice {
+      border-left: 5px solid #147d64;
+      background: #eaf6f2;
+    }
+
+    .warning {
+      border-left: 5px solid #bd6b00;
+      background: #fff5e5;
+    }
+
+    button {
+      min-height: 42px;
+      margin: 4px 8px 4px 0;
+      padding: 8px 14px;
+      border: 0;
+      border-radius: 8px;
+      color: white;
+      background: #145da0;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: .55;
+    }
+
+    button.secondary { background: #425466; }
+    button.danger { background: #963b35; }
+
+    .muted { color: #526170; }
+    .status { font-weight: 600; }
+    .status[data-state="error"] { color: #a12622; }
+    .status[data-state="ok"] { color: #12684f; }
+
+    code, pre {
+      font-family: Consolas, "Courier New", monospace;
+      overflow-wrap: anywhere;
+    }
+
+    pre {
+      max-height: 220px;
+      overflow: auto;
+      padding: 12px;
+      border-radius: 8px;
+      background: #101820;
+      color: #e6edf3;
+      white-space: pre-wrap;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    th, td {
+      padding: 8px;
+      border-bottom: 1px solid #e1e7ec;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th { width: 30%; }
+    .actions { display: flex; flex-wrap: wrap; gap: 4px; }
+    @media (max-width: 560px) {
+      body { padding: 14px; }
+      .card { padding: 14px; }
+      th { width: 38%; }
+    }
+  </style>
+</head>
+<body>
+  <h1>EGLO BLE test</h1>
+  <p class="muted">Lokální diagnostika Bluetooth pro Windows a Microsoft Edge. Nic neposílá do cloudu.</p>
+  <p><a href="./mesh-import.html">Samostatný import mesh údajů přes AwoX cloud (vyžaduje souhlas)</a></p>
+  <p><a href="./control.html">Experimentální test přihlášení a zapnutí/vypnutí jednoho světla (provádí zápisy)</a></p>
+
+  <section class="card notice">
+    <strong>Bezpečný režim:</strong> aplikace jen vyhledá zařízení, připojí se a čte informace
+    a charakteristiky. Do světla nic nezapisuje a neposílá příkazy.
+  </section>
+
+  <section class="card warning">
+    <strong>Omezení současného testu:</strong> ovládání zatím není aktivní. K autentizovanému
+    příkazu jsou potřeba mesh údaje, které nejsou totéž co přihlašovací údaje k AwoX účtu,
+    a také správná mesh adresa. Hesla k účtu ani mesh hesla do této stránky nezadávej.
+  </section>
+
+  <section class="card">
+    <h2>1. Připojit se ke světlu</h2>
+    <p>
+      Pro jednoznačné určení cíle můžeš ostatní tři světla dočasně vypnout běžným vypínačem.
+      Aplikace sama zařízení nevypíná. V dialogu Edge vyber světlo pojmenované
+      <code>y3o5jAWu</code>.
+    </p>
+    <div class="actions">
+      <button id="connectButton">Vyhledat a připojit</button>
+      <button id="disconnectButton" class="secondary" disabled>Odpojit</button>
+    </div>
+    <p id="connectionStatus" class="status" role="status" aria-live="polite">Odpojeno</p>
+    <table>
+      <tbody>
+        <tr><th>Název</th><td id="deviceName">—</td></tr>
+        <tr><th>ID prohlížeče</th><td id="deviceId">—</td></tr>
+        <tr><th>GATT spojení</th><td id="gattStatus">—</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>2. Informace o zařízení</h2>
+    <p class="muted">Standardní Bluetooth Device Information; pouze čtení.</p>
+    <table>
+      <tbody id="deviceInfo">
+        <tr><th>Výrobce</th><td>—</td></tr>
+        <tr><th>Model</th><td>—</td></tr>
+        <tr><th>Firmware</th><td>—</td></tr>
+        <tr><th>Hardware</th><td>—</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>3. AwoX GATT služba</h2>
+    <p>
+      Očekávaná služba:
+      <code>00010203-0405-0607-0809-0a0b0c0d1910</code>.
+      Hodnoty charakteristik se čtou pouze po klepnutí na tlačítko.
+    </p>
+    <div class="actions">
+      <button id="readStatusButton" class="secondary" disabled>Číst 1911 (stav)</button>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Charakteristika</th><th>Vlastnosti</th><th>Čtená hodnota</th></tr>
+      </thead>
+      <tbody id="characteristics">
+        <tr><td colspan="3" class="muted">Zatím bez připojení.</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">
+      Nejsou dostupná tlačítka pro zápis. Charakteristiky 1912–1915 se pouze vypíší jako
+      UUID a vlastnosti; jejich zápis ani čtení se neprovádí.
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>Protokol</h2>
+    <pre id="log" aria-live="polite">Připraveno. Vyžadováno: Microsoft Edge a Bluetooth zapnuté ve Windows.</pre>
+    <div class="actions">
+      <button id="copyButton" class="secondary">Kopírovat výpis</button>
+      <button id="clearButton" class="secondary">Vymazat výpis</button>
+    </div>
+  </section>
+
+  <script>
+    "use strict";
+
+    const AWOX_SERVICE = "00010203-0405-0607-0809-0a0b0c0d1910";
+    const DEVICE_INFO_SERVICE = "0000180a-0000-1000-8000-00805f9b34fb";
+    const DEVICE_INFO = [
+      ["Výrobce", "00002a29-0000-1000-8000-00805f9b34fb"],
+      ["Model", "00002a24-0000-1000-8000-00805f9b34fb"],
+      ["Firmware", "00002a26-0000-1000-8000-00805f9b34fb"],
+      ["Hardware", "00002a27-0000-1000-8000-00805f9b34fb"]
+    ];
+    const KNOWN_CHARACTERISTICS = {
+      "00010203-0405-0607-0809-0a0b0c0d1911": "1911 — status",
+      "00010203-0405-0607-0809-0a0b0c0d1912": "1912 — command (nepoužívá se)",
+      "00010203-0405-0607-0809-0a0b0c0d1913": "1913 — OTA (nepoužívá se)",
+      "00010203-0405-0607-0809-0a0b0c0d1914": "1914 — pairing (nepoužívá se)",
+      "00010203-0405-0607-0809-0a0b0c0d1915": "1915"
+    };
+
+    const $ = (id) => document.getElementById(id);
+    let device = null;
+    let awoxService = null;
+
+    function log(message) {
+      const stamp = new Date().toLocaleTimeString();
+      const area = $("log");
+      if (area.textContent.startsWith("Připraveno.")) area.textContent = "";
+      area.textContent += `[${stamp}] ${message}\n`;
+      area.scrollTop = area.scrollHeight;
+    }
+
+    function setStatus(message, state) {
+      const element = $("connectionStatus");
+      element.textContent = message;
+      element.dataset.state = state || "";
+    }
+
+    function formatBytes(value) {
+      return Array.from(new Uint8Array(value), (byte) =>
+        byte.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+    }
+
+    function decodeText(value) {
+      return new TextDecoder().decode(value).replace(/\0+$/g, "").trim() || "(prázdná hodnota)";
+    }
+
+    function propertyNames(characteristic) {
+      const propertyNames = [
+        "read", "write", "writeWithoutResponse", "notify", "indicate",
+        "broadcast", "authenticatedSignedWrites", "reliableWrite", "writableAuxiliaries"
+      ];
+      return propertyNames
+        .filter((name) => characteristic.properties[name])
+        .join(", ") || "bez čitelných vlastností";
+    }
+
+    async function readDeviceInfo(server) {
+      const rows = [];
+      try {
+        const service = await server.getPrimaryService(DEVICE_INFO_SERVICE);
+        for (const [label, uuid] of DEVICE_INFO) {
+          let value = "Není dostupné";
+          try {
+            const characteristic = await service.getCharacteristic(uuid);
+            if (characteristic.properties.read) {
+              value = decodeText(await characteristic.readValue());
+              log(`${label}: ${value}`);
+            }
+          } catch (error) {
+            value = `Nelze přečíst (${error.message})`;
+          }
+          rows.push(`<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`);
+        }
+      } catch (error) {
+        log(`Device Information služba není dostupná: ${error.message}`);
+        for (const [label] of DEVICE_INFO) {
+          rows.push(`<tr><th>${escapeHtml(label)}</th><td>Není dostupné</td></tr>`);
+        }
+      }
+      $("deviceInfo").innerHTML = rows.join("");
+    }
+
+    function escapeHtml(text) {
+      return String(text).replace(/[&<>"']/g, (char) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      })[char]);
+    }
+
+    async function inspectAwoxService(server) {
+      const tbody = $("characteristics");
+      tbody.innerHTML = "";
+      try {
+        awoxService = await server.getPrimaryService(AWOX_SERVICE);
+        const chars = await awoxService.getCharacteristics();
+        if (chars.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="3">Služba neobsahuje zjištěné charakteristiky.</td></tr>';
+        }
+        for (const characteristic of chars) {
+          const label = KNOWN_CHARACTERISTICS[characteristic.uuid.toLowerCase()]
+            || characteristic.uuid;
+          const row = document.createElement("tr");
+          row.innerHTML =
+            `<td><code>${escapeHtml(label)}</code><br><small>${escapeHtml(characteristic.uuid)}</small></td>` +
+            `<td>${escapeHtml(propertyNames(characteristic))}</td>` +
+            `<td data-value-for="${escapeHtml(characteristic.uuid)}">—</td>`;
+          tbody.appendChild(row);
+        }
+        log(`AwoX služba nalezena; ${chars.length} charakteristik.`);
+        $("readStatusButton").disabled = !chars.some((c) =>
+          c.uuid.toLowerCase() === "00010203-0405-0607-0809-0a0b0c0d1911" && c.properties.read);
+      } catch (error) {
+        awoxService = null;
+        tbody.innerHTML = `<tr><td colspan="3">AwoX služba nenalezena nebo nepřístupná: ${escapeHtml(error.message)}</td></tr>`;
+        $("readStatusButton").disabled = true;
+        log(`Chyba při čtení AwoX služby: ${error.message}`);
+      }
+    }
+
+    async function connect() {
+      if (!navigator.bluetooth) {
+        setStatus("Web Bluetooth není dostupný. Otevři stránku v Microsoft Edge přes localhost.", "error");
+        log("Prohlížeč nepodporuje Web Bluetooth.");
+        return;
+      }
+      $("connectButton").disabled = true;
+      try {
+        device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: [AWOX_SERVICE, DEVICE_INFO_SERVICE]
+        });
+        device.addEventListener("gattserverdisconnected", onDisconnected);
+        $("deviceName").textContent = device.name || "(název není vysílán)";
+        $("deviceId").textContent = device.id;
+        log(`Vybráno zařízení: ${device.name || device.id}`);
+        setStatus("Připojuji…", "");
+        const server = await device.gatt.connect();
+        $("gattStatus").textContent = server.connected ? "Připojeno" : "Nepřipojeno";
+        setStatus("Připojeno", "ok");
+        $("disconnectButton").disabled = false;
+        log("GATT spojení navázáno. Neodesílají se žádné zápisy.");
+        await readDeviceInfo(server);
+        await inspectAwoxService(server);
+      } catch (error) {
+        setStatus(`Nepodařilo se připojit: ${error.message}`, "error");
+        log(`Připojení selhalo: ${error.name}: ${error.message}`);
+        if (device && device.gatt && device.gatt.connected) device.gatt.disconnect();
+      } finally {
+        $("connectButton").disabled = false;
+      }
+    }
+
+    function onDisconnected() {
+      $("gattStatus").textContent = "Odpojeno";
+      $("disconnectButton").disabled = true;
+      $("readStatusButton").disabled = true;
+      setStatus("Odpojeno", "");
+      log("BLE spojení odpojeno.");
+      awoxService = null;
+    }
+
+    async function readStatus() {
+      if (!awoxService || !device?.gatt?.connected) return;
+      const uuid = "00010203-0405-0607-0809-0a0b0c0d1911";
+      try {
+        const characteristic = await awoxService.getCharacteristic(uuid);
+        if (!characteristic.properties.read) {
+          log("1911 nemá vlastnost Read.");
+          return;
+        }
+        const value = await characteristic.readValue();
+        const output = formatBytes(value);
+        const cell = document.querySelector(`[data-value-for="${uuid}"]`);
+        if (cell) cell.textContent = output || "(prázdná hodnota)";
+        log(`1911 přečteno (hex): ${output || "(prázdná hodnota)"}`);
+      } catch (error) {
+        log(`Čtení 1911 selhalo: ${error.name}: ${error.message}`);
+      }
+    }
+
+    $("connectButton").addEventListener("click", connect);
+    $("disconnectButton").addEventListener("click", () => {
+      if (device?.gatt?.connected) device.gatt.disconnect();
+    });
+    $("readStatusButton").addEventListener("click", readStatus);
+    $("clearButton").addEventListener("click", () => { $("log").textContent = ""; });
+    $("copyButton").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText($("log").textContent);
+        log("Výpis zkopírován do schránky.");
+      } catch (error) {
+        log(`Kopírování se nezdařilo: ${error.message}`);
+      }
+    });
+
+    if (!window.isSecureContext) {
+      setStatus("Nezabezpečený kontext. Spusť aplikaci přes lokální start.ps1.", "error");
+    } else if (!navigator.bluetooth) {
+      setStatus("Web Bluetooth není dostupný v tomto prohlížeči.", "error");
+    } else {
+      log("Web Bluetooth dostupný. Aplikace je read-only.");
+    }
+  </script>
+</body>
+</html>

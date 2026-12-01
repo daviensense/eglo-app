@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>EGLO control tests – synthetic data only</title>
+<h1>EGLO control tests</h1>
+<p>No real Bluetooth, cloud requests or credentials. All BLE methods are mocked.</p>
+<pre id="results">Running...</pre>
+<script src="./awox-protocol.js"></script>
+<script src="./ble-control.js"></script>
+<script>
+"use strict";
+(async () => {
+  const results = document.getElementById("results");
+  const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  const bytes = text => Uint8Array.from(text.match(/../g), b => parseInt(b, 16));
+  const assert = (ok, message) => { if (!ok) throw new Error(message); };
+  async function rejects(action, includes) {
+    let error = null;
+    try { await action(); } catch (caught) { error = caught; }
+    assert(error && error.message.includes(includes), `Expected failure: ${includes}`);
+  }
+  const key = Uint8Array.from({ length: 16 }, (_, i) => i);
+  const name = AwoxProtocol.credentialBytes("meshname");
+  const password = AwoxProtocol.credentialBytes("meshpass");
+  const random = Uint8Array.from({ length: 8 }, (_, i) => i);
+  const reply = bytes("0d08090a0b0c0d0e0f");
+  const destination = protocol => AwoxProtocol.target(protocol, "11:22:33:44:55:66", "4660");
+  const cases = [];
+  function test(title, run) { cases.push([title, run]); }
+
+  // Synthetic fixed vectors independently calculated with .NET AES-ECB, not this JS.
+  test("AES primitive against NIST AES-128 block", async () => {
+    const actual = await AwoxProtocol.attEncrypt(
+      bytes("000102030405060708090a0b0c0d0e0f").reverse(),
+      bytes("00112233445566778899aabbccddeeff").reverse());
+    assert(hex(actual.reverse()) === "69c4e0d86a7b0430d8cdb78070b4c55a", "AES mismatch");
+  });
+  test("Login proof vector", async () => {
+    assert(hex(await AwoxProtocol.loginPacket(name, password, random)) ===
+      "0c00010203040506077f4e2d01cbd9af89", "Login mismatch");
+  });
+  test("Session key vector and rejected/truncated reply", async () => {
+    assert(hex(await AwoxProtocol.sessionKey(name, password, random, reply)) ===
+      "03a53246e89ea73e0a5d38ae66d370d6", "Key mismatch");
+    await rejects(() => AwoxProtocol.sessionKey(name, password, random, bytes("0e")), "0x0e");
+    await rejects(() => AwoxProtocol.sessionKey(name, password, random, bytes("0d")), "Neplatná");
+  });
+  for (const [protocol, off, on] of [
+    ["mesh", "0102038bb502661669cbcef0debc630574f13609", "010203c44c02661669cbcff0debc630574f13609"],
+    ["zigbee", "007e0498bae8c450aa04e95803dfacae7e", "0062f715879663a746ea351f0617bae508"]
+  ]) {
+    test(`${protocol} power on/off complete vectors`, async () => {
+      assert(hex(await AwoxProtocol.powerPacket(key, destination(protocol), false, 0x030201)) === off, "Off mismatch");
+      assert(hex(await AwoxProtocol.powerPacket(key, destination(protocol), true, 0x030201)) === on, "On mismatch");
+    });
+  }
+  test("Address/protocol/MAC validation and masked/oversized UTF-8 credentials", async () => {
+    for (const id of ["0", "65535", "-1", "1.5", "NaN", ""]) {
+      await rejects(() => AwoxProtocol.target("mesh", "11:22:33:44:55:66", id), "Mesh ID");
+    }
+    await rejects(() => AwoxProtocol.target("unknown", "11:22:33:44:55:66", "1"), "protokol");
+    await rejects(() => AwoxProtocol.target("mesh", "browser-id", "1"), "MAC");
+    await rejects(() => AwoxProtocol.credentialBytes("(skryto)"), "skryto");
+    await rejects(() => AwoxProtocol.credentialBytes("\u00e9".repeat(9)), "1–16");
+    assert(AwoxProtocol.credentialBytes("\u00e9".repeat(8)).length === 16, "16-byte boundary");
+  });
+  test("Connect.Z complete vectors for 0x8000 and unsigned rear-light address", async () => {
+    for (const [id, expected] of [
+      ["32768", "01d5240f38d16f1260e9107d22b581f761"],
+      ["37990", "0034f3e82483d5d9b7d93705401a496341"]
+    ]) {
+      const destination = AwoxProtocol.target("zigbee", "11:22:33:44:55:66", id);
+      assert(hex(await AwoxProtocol.powerPacket(key, destination, true)) === expected, "High address mismatch");
+    }
+  });
+  test("Classic brightness, white temperature and RGB complete independent vectors", async () => {
+    const vectors = [
+      ["whiteBrightness", 1, "010203156302663769cbcff0debc630574f13609"],
+      ["whiteBrightness", 50, "010203a96402663769cb8ef0debc630574f13609"],
+      ["whiteBrightness", 100, "0102037b3902663769cbb1f0debc630574f13609"],
+      ["whiteTemperature", 0, "01020354cd02663669cbcef0debc630574f13609"],
+      ["whiteTemperature", 50, "010203a07e02663669cb8ef0debc630574f13609"],
+      ["whiteTemperature", 100, "0102038f3b02663669cbb1f0debc630574f13609"],
+      ["rgb", "#ff0000", "010203a5ab02662469cbca0fdebc630574f13609"],
+      ["rgb", "#00ff00", "010203845902662469cbcaf021bc630574f13609"],
+      ["rgb", "#0000ff", "010203d1f802662469cbcaf0de43630574f13609"],
+      ["rgb", "#123456", "010203702302662469cbcae2eaea630574f13609"],
+      ["colorBrightness", 10, "010203025b02663469cbc4f0debc630574f13609"],
+      ["colorBrightness", 55, "010203cdf602663469cbf9f0debc630574f13609"],
+      ["colorBrightness", 100, "0102031dc902663469cbaaf0debc630574f13609"]
+    ];
+    for (const [kind, value, expected] of vectors) {
+      assert(hex(await AwoxProtocol.settingPacket(key, destination("mesh"), kind, value, 0x030201)) ===
+        expected, `${kind} ${value} packet mismatch`);
+    }
+  });
+  test("Connect.Z brightness, white temperature and colour complete independent vectors", async () => {
+    const vectors = [
+      ["whiteBrightness", 1, "00ab7324edc84132bf38add009e09fcddc"],
+      ["whiteBrightness", 50, "00b551759cdb5685dd335ce598f2c4c7ab"],
+      ["whiteBrightness", 100, "00a6b1b223d5b66a1833537f7a44cf8b7f"],
+      ["colorBrightness", 50, "00b551759cdb5685dd335ce598f2c4c7ab"],
+      ["whiteTemperature", 0, "00e95987db472b063364aa1b5862788fe3"],
+      ["whiteTemperature", 50, "00357f20bae4847e872b6ef997774b2a39"],
+      ["whiteTemperature", 100, "00d4ac3518202bf10e442e5d52164a6bae"],
+      ["rgb", "#ff0000", "00e39d7c8859755a87c1781cd2439179ad"],
+      ["rgb", "#00ff00", "00be74aa70f0a10fbe0522bcbf33a15886"],
+      ["rgb", "#0000ff", "0078993e68e1419eaa956394ac6930dad5"],
+      ["rgb", "#123456", "00453de02575716584c851b382d787d8c4"],
+      ["rgb", "#808080", "00b8be39a7e4071bb9d2dad485a281a9fa"]
+    ];
+    for (const [kind, value, expected] of vectors) {
+      assert(hex(await AwoxProtocol.settingPacket(key, destination("zigbee"), kind, value, 1)) ===
+        expected, `Connect.Z ${kind} ${value} packet mismatch`);
+    }
+    const groupLike = AwoxProtocol.target("zigbee", "11:22:33:44:55:66", "32768");
+    const packet = await AwoxProtocol.settingPacket(key, groupLike, "rgb", "#ff0000", 1);
+    assert(packet.length === 17 && packet[0] === 1, "Connect.Z address flag mismatch");
+    await rejects(() => AwoxProtocol.settingPacket(new Uint8Array(15), destination("zigbee"),
+      "rgb", "#ff0000", 1), "session klíč");
+  });
+  test("Reject invalid setting ranges, colours and operation names", async () => {
+    for (const [kind, value] of [
+      ["whiteBrightness", 0], ["whiteBrightness", 101], ["whiteBrightness", "50"],
+      ["whiteTemperature", -1], ["whiteTemperature", 101], ["whiteTemperature", 1.5],
+      ["colorBrightness", 9], ["colorBrightness", 101], ["colorBrightness", NaN],
+      ["rgb", "#fff"], ["rgb", "#ff000000"], ["rgb", "#gg0000"], ["rgb", 123],
+      ["reset", 1], ["toString", 1]
+    ]) {
+      let failed = false;
+      try { AwoxProtocol.lightSetting(kind, value); } catch { failed = true; }
+      assert(failed, `Accepted invalid setting ${kind} ${value}`);
+    }
+  });
+
+  const previousBluetooth = Object.getOwnPropertyDescriptor(navigator, "bluetooth");
+  let fixture;
+  Object.defineProperty(navigator, "bluetooth", { configurable: true, value: {
+    requestDevice: async options => {
+      fixture.requests++;
+      assert(options.optionalServices.length === 1, "Unexpected service access");
+      return fixture.device;
+    }
+  } });
+  function mock(response = reply, withResponse = true) {
+    const writes = [];
+    const messages = [];
+    const times = [];
+    const device = new EventTarget();
+    const pairing = {
+      properties: { read: true, write: true },
+      writeValueWithResponse: async packet => { writes.push(["1914", packet.slice()]); },
+      readValue: async () => {
+        const buffer = new Uint8Array(response.length + 6);
+        buffer.set(response, 3);
+        return new DataView(buffer.buffer, 3, response.length);
+      }
+    };
+    const command = {
+      properties: { write: withResponse, writeWithoutResponse: !withResponse },
+      writeValueWithResponse: async packet => { writes.push(["1912", packet.slice()]); times.push(performance.now()); },
+      writeValueWithoutResponse: async packet => { writes.push(["1912", packet.slice()]); times.push(performance.now()); }
+    };
+    const service = { getCharacteristic: async uuid => {
+      if (uuid.endsWith("1914")) return pairing;
+      if (uuid.endsWith("1912")) return command;
+      throw new Error("Unexpected characteristic access, including OTA/status!");
+    } };
+    device.gatt = {
+      connected: false,
+      connect: async () => { device.gatt.connected = true; return device.gatt; },
+      getPrimaryService: async () => service,
+      disconnect: () => {
+        device.gatt.connected = false;
+        device.dispatchEvent(new Event("gattserverdisconnected"));
+      }
+    };
+    const control = new AwoxControl(message => messages.push(message), () => {});
+    fixture = { device, pairing, command, writes, times, messages, control, requests: 0 };
+    return fixture;
+  }
+  async function authenticate(f) {
+    await f.control.connect(destination("mesh"), "meshname", "meshpass", true);
+  }
+  test("No BLE access before consent/valid credentials and no unauthenticated command", async () => {
+    const f = mock();
+    await rejects(() => f.control.connect(destination("mesh"), "meshname", "meshpass", false), "Potvrď");
+    await rejects(() => f.control.connect(destination("mesh"), "meshname", "(skryto)", true), "skryto");
+    await rejects(() => f.control.power(true), "přihlas");
+    assert(f.requests === 0 && f.writes.length === 0, "Unauthorized BLE access");
+  });
+  test("Rejected auth disconnects and cannot send commands", async () => {
+    const f = mock(bytes("0e"));
+    await rejects(() => authenticate(f), "0x0e");
+    assert(!f.control.ready && !f.device.gatt.connected, "Rejected auth stayed connected");
+    await rejects(() => f.control.power(true), "přihlas");
+    assert(f.writes.length === 1 && f.writes[0][0] === "1914", "Command before auth");
+  });
+  test("Auth, offset DataView, serial commands, exact 340ms gap, no secret logs, zero key on disconnect", async () => {
+    const f = mock();
+    await authenticate(f);
+    assert(f.control.ready, "Authentication failed");
+    const heldKey = f.control.key;
+    const first = f.control.power(true);
+    await rejects(() => f.control.power(false), "Probíhá");
+    await first;
+    await f.control.power(false);
+    assert(f.times[1] - f.times[0] >= 340, "Command interval below 340ms");
+    assert(f.writes[1][1].length === 20 && f.writes[2][1].length === 20, "Wrong command size");
+    assert(hex(f.writes[1][1].subarray(0, 3)) !== hex(f.writes[2][1].subarray(0, 3)), "Reused sequence");
+    assert(f.messages.every(m => !m.includes("meshpass") && !m.includes(hex(heldKey))), "Secret log");
+    f.control.disconnect();
+    assert(heldKey.every(b => b === 0) && !f.control.ready, "Key not cleared");
+  });
+  test("Write-without-response supported; unsolicited disconnect blocks power", async () => {
+    const f = mock(reply, false);
+    await f.control.connect(destination("zigbee"), "meshname", "meshpass", true);
+    await f.control.power(true);
+    assert(f.writes[1][1].length === 17, "Wrong Connect.Z packet length");
+    f.device.gatt.disconnect();
+    await rejects(() => f.control.power(false), "přihlas");
+  });
+  test("Connect.Z settings require auth, send one command each and preserve power", async () => {
+    const f = mock();
+    await rejects(() => f.control.setting("rgb", "#ff0000"), "přihlas");
+    assert(!f.writes.length, "Unauthenticated setting write");
+    await f.control.connect(destination("zigbee"), "meshname", "meshpass", true);
+    assert(f.writes.length === 1, "Login sent a command");
+    for (const [kind, value] of [["rgb", "#ff0000"], ["whiteBrightness", 50],
+      ["whiteTemperature", 50], ["colorBrightness", 50]]) {
+      await f.control.setting(kind, value);
+      const actual = f.writes[f.writes.length - 1];
+      const expected = await AwoxProtocol.settingPacket(f.control.key, destination("zigbee"), kind, value, 1);
+      assert(actual[0] === "1912" && hex(actual[1]) === hex(expected), "Wrong setting write");
+    }
+    assert(f.writes.length === 5 && f.control.ready, "Unexpected setting writes or disconnect");
+    await f.control.power(true);
+    assert(f.writes.length === 6 && f.writes[5][1].length === 17, "Connect.Z power regressed");
+    for (let i = 1; i < f.times.length; i++) {
+      assert(f.times[i] - f.times[i - 1] >= 340, "Connect.Z settings gap below 340ms");
+    }
+  });
+  test("Settings share power's serialization, minimum gap, sequences and cancellation", async () => {
+    const f = mock();
+    await authenticate(f);
+    const first = f.control.setting("whiteBrightness", 50);
+    await rejects(() => f.control.power(true), "Probíhá");
+    await first;
+    await f.control.setting("whiteTemperature", 50);
+    await f.control.setting("rgb", "#123456");
+    await f.control.setting("colorBrightness", 55);
+    await f.control.power(false);
+    for (let i = 1; i < f.times.length; i++) {
+      assert(f.times[i] - f.times[i - 1] >= 340, "Settings gap below 340ms");
+      assert(hex(f.writes[i][1].subarray(0, 3)) !== hex(f.writes[i + 1][1].subarray(0, 3)),
+        "Setting reused command sequence");
+    }
+    await rejects(() => f.control.setting("whiteBrightness", 0), "Jas");
+    assert(f.control.ready, "Invalid setting destroyed session");
+    const count = f.writes.length;
+    const pending = f.control.setting("rgb", "#ff0000");
+    f.control.disconnect();
+    await rejects(() => pending, "zrušena");
+    assert(f.writes.length === count, "Setting written after disconnect");
+  });
+  test("Disconnect during pacing cancels command instead of writing/reconnecting", async () => {
+    const f = mock();
+    await authenticate(f);
+    await f.control.power(true);
+    const pending = f.control.power(false);
+    f.control.disconnect();
+    await rejects(() => pending, "zrušena");
+    assert(f.writes.length === 2 && f.requests === 1, "Command or reconnect after cancellation");
+  });
+  test("GATT command failure invalidates session without retry", async () => {
+    const f = mock();
+    await authenticate(f);
+    let attempts = 0;
+    f.command.writeValueWithResponse = async () => { attempts++; throw new Error("Mock write failure"); };
+    await rejects(() => f.control.power(true), "Mock write failure");
+    assert(attempts === 1 && !f.control.ready && !f.device.gatt.connected, "Unsafe retry/stale session");
+  });
+  test("Disconnect during auth never resurrects session", async () => {
+    const f = mock();
+    let release;
+    let entered;
+    const reading = new Promise(resolve => { entered = resolve; });
+    f.pairing.readValue = () => {
+      entered();
+      return new Promise(resolve => { release = resolve; });
+    };
+    const pending = authenticate(f);
+    await reading;
+    f.control.disconnect();
+    release(new DataView(reply.buffer));
+    await rejects(() => pending, "zrušena");
+    assert(!f.control.key && !f.control.ready && f.writes.length === 1, "Resurrected auth");
+  });
+  test("Timed-out GATT connection is closed even when it resolves late", async () => {
+    const f = mock();
+    let release;
+    f.device.gatt.connect = () => new Promise(resolve => {
+      release = () => { f.device.gatt.connected = true; resolve(f.device.gatt); };
+    });
+    const step = f.control.step;
+    f.control.step = function(action, generation, label) {
+      return step.call(this, action, generation, label, 20);
+    };
+    await rejects(() => authenticate(f), "časový limit");
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert(!f.device.gatt.connected && !f.control.ready && !f.writes.length, "Late connection remained live");
+  });
+  test("Late cancelled connection does not disconnect a newer session on the same peer", async () => {
+    const f = mock();
+    let release;
+    f.device.gatt.connect = () => new Promise(resolve => {
+      release = () => { f.device.gatt.connected = true; resolve(f.device.gatt); };
+    });
+    const step = f.control.step;
+    f.control.step = function(action, generation, label) {
+      return step.call(this, action, generation, label, 20);
+    };
+    await rejects(() => authenticate(f), "časový limit");
+    f.device.gatt.connect = async () => { f.device.gatt.connected = true; return f.device.gatt; };
+    await authenticate(f);
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert(f.control.ready && f.device.gatt.connected, "Late cleanup destroyed the newer session");
+  });
+
+  let passed = 0;
+  results.textContent = "";
+  try {
+    for (const [title, run] of cases) {
+      try {
+        await run();
+        passed++;
+        results.textContent += `PASS ${title}\n`;
+      } finally { if (fixture) fixture.control.disconnect(); }
+    }
+    results.textContent += `${passed} tests passed. No real BLE or network requests.\n`;
+    results.dataset.state = "passed";
+  } catch (error) {
+    results.textContent += `FAIL after ${passed} cases: ${error.message}\n`;
+    results.dataset.state = "failed";
+  } finally {
+    if (previousBluetooth) Object.defineProperty(navigator, "bluetooth", previousBluetooth);
+    else delete navigator.bluetooth;
+  }
+})();
+</script>
+</html>

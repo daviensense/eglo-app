@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="cs">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://l4hparse-prod.awox.cloud https://l4hparse-hc-prod.awox.cloud; base-uri 'none'; form-action 'none'">
+<title>AwoX – místní import mesh údajů</title>
+<style>
+  body { font: 16px/1.5 system-ui,sans-serif; max-width: 760px; margin: auto; padding: 20px; color: #182b3a; background: #f2f5f7; }
+  section { padding: 20px; margin: 16px 0; background: white; border: 1px solid #cad6df; border-radius: 12px; }
+  label { display: block; margin: 14px 0; }
+  input:not([type=checkbox]), select { display: block; box-sizing: border-box; width: 100%; padding: 10px; font: inherit; }
+  button { padding: 12px; margin: 6px 6px 6px 0; background: #165d92; color: white; border: none; border-radius: 6px; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #edf2f5; padding: 12px; }
+  .warning { border-left: 5px solid #c87813; }
+  #status[data-error=true] { color: #a12a20; }
+</style>
+<h1>AwoX mesh import</h1>
+<section class="warning">
+  <strong>Jednorázové použití AwoX cloudu, bez ovládání světel.</strong>
+  <p>Údaje odesílá tato stránka přímo vybranému AwoX API přes HTTPS.
+  Žádná cizí proxy, analytika ani externí knihovna. Heslo a token se neukládají do souboru
+  nebo úložiště prohlížeče. Správa hesel prohlížeče je mimo kontrolu stránky.</p>
+  <p>Funkčnost API a CORS v Safari zatím není ověřená. Pokud API přístup nepovolí,
+  stránka ho nemůže obejít. Používej pouze na zařízení a síti, kde je přístup povolený.</p>
+</section>
+<section>
+  <form id="importForm" autocomplete="off">
+    <label>API pro používanou aplikaci
+      <select id="endpoint">
+        <option value="control">AwoX Smart CONTROL / EGLO Connect</option>
+        <option value="home">AwoX HomeControl</option>
+      </select>
+    </label>
+    <label>E-mail účtu AwoX
+      <input id="email" type="email" required autocomplete="off" autocapitalize="none" spellcheck="false">
+    </label>
+    <label>Heslo účtu AwoX
+      <input id="password" type="password" required autocomplete="off">
+    </label>
+    <label><input id="consent" type="checkbox" required>
+      Souhlasím s odesláním přihlašovacích údajů přímo vybranému AwoX API.</label>
+    <button id="submit" type="submit">Načíst mesh údaje</button>
+    <button id="clear" type="button">Vymazat údaje / zrušit požadavek</button>
+  </form>
+  <p id="status" role="status" aria-live="polite">Připraveno. Zatím nebyl odeslán žádný požadavek.</p>
+</section>
+<section id="result" hidden>
+  <h2>Výsledek – soukromé údaje</h2>
+  <p id="summary"></p>
+  <p>Mesh hesla jsou skrytá. Zobrazuj je pouze v soukromí. Výsledek ani screenshot neposílej do chatu.</p>
+  <button id="reveal" type="button">Zobrazit / skrýt mesh hesla</button>
+  <pre id="output"></pre>
+</section>
+<script>
+  "use strict";
+  const endpoints = {
+    control: "https://l4hparse-prod.awox.cloud/parse/",
+    home: "https://l4hparse-hc-prod.awox.cloud/parse/"
+  };
+  const byId = id => document.getElementById(id);
+  let controller = null;
+  let result = null;
+  let revealed = false;
+
+  function status(text, error = false) {
+    byId("status").textContent = text;
+    byId("status").dataset.error = String(error);
+  }
+
+  function parseResponse(text, operation) {
+    let data;
+    try { data = JSON.parse(text); }
+    catch { throw new Error(`${operation}: odpověď není JSON. Obsah není zobrazen.`); }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error(`${operation}: neočekávaná struktura odpovědi.`);
+    }
+    if (Object.hasOwn(data, "error")) {
+      const code = Number.isInteger(data.code) ? ` (kód ${data.code})` : "";
+      throw new Error(`${operation}: chyba API${code}. Text odpovědi není zobrazen.`);
+    }
+    if (operation === "login") {
+      if (typeof data.sessionToken !== "string" || !data.sessionToken ||
+          typeof data.objectId !== "string" || !data.objectId) {
+        throw new Error("Přihlášení: chybí session token nebo ID účtu.");
+      }
+    } else if (!Array.isArray(data.results)) {
+      throw new Error(`${operation}: chybí pole results.`);
+    }
+    return data;
+  }
+
+  async function request(base, path, body, signal, token) {
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Parse-Application-Id": "55O69FLtoxPt67LLwaHGpHmVWndhZGn9Wty8PLrJ",
+      "X-Parse-Client-Key": "PyR3yV65rytEicteNlQHSVNpAGvCByOrsLiEqJtI",
+      "X-Parse-Installation-Id": "67c229d7-2a9e-4ab0-b278-36ac4c866302"
+    };
+    if (token) headers["X-Parse-Session-Token"] = token;
+    const response = await fetch(base + path, {
+      method: "POST", headers, body: JSON.stringify(body), signal,
+      mode: "cors", credentials: "omit", cache: "no-store", redirect: "error",
+      referrerPolicy: "no-referrer"
+    });
+    if (!response.ok) throw new Error(`${path}: HTTP ${response.status}. Obsah odpovědi není zobrazen.`);
+    return parseResponse(await response.text(), path === "login" ? "login" : path);
+  }
+
+  function mapResult(credentials, devices) {
+    const networks = credentials.filter(c => c && ["mesh", "zigbee"].includes(c.service) &&
+      typeof c.client_id === "string" && c.client_id &&
+      typeof c.access_token === "string" && c.access_token).map(c => ({
+        Service: c.service, MeshName: c.client_id, MeshPassword: c.access_token
+      }));
+    if (!networks.length) throw new Error("API nevrátilo použitelné mesh přihlášení.");
+    const lights = devices.filter(d => d && typeof d.macAddress === "string" && d.macAddress &&
+      d.address !== null && d.address !== undefined).map(d => {
+        const id = typeof d.address === "number" ? d.address :
+          typeof d.address === "string" && /^-?\d+$/.test(d.address) ? Number(d.address) : NaN;
+        if (!Number.isInteger(id) || id < -32768 || id > 65535) {
+          throw new Error("Zařízení má neplatnou mesh adresu; import nebyl dokončen.");
+        }
+        return { Name: String(d.displayName || ""), Mac: d.macAddress,
+          MeshId: id < 0 ? id + 65536 : id, Type: String(d.type || "") };
+      });
+    if (!lights.length) throw new Error("API nevrátilo světla s MAC a mesh adresou.");
+    return { Credentials: networks, Devices: lights };
+  }
+
+  function render() {
+    if (!result) return;
+    const view = { Credentials: result.Credentials.map(c => ({
+      ...c, MeshPassword: revealed ? c.MeshPassword : "(skryto)"
+    })), Devices: result.Devices };
+    byId("output").textContent = JSON.stringify(view, null, 2);
+  }
+
+  function clear() {
+    if (controller) controller.abort();
+    result = null;
+    revealed = false;
+    byId("output").textContent = "";
+    byId("summary").textContent = "";
+    byId("result").hidden = true;
+    byId("email").value = "";
+    byId("password").value = "";
+    byId("consent").checked = false;
+    status("Údaje vymazány; probíhající požadavek byl zrušen.");
+  }
+
+  byId("importForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (controller) return;
+    if (!byId("consent").checked) {
+      status("Nejprve potvrď souhlas s použitím AwoX cloudu.", true);
+      return;
+    }
+    const base = endpoints[byId("endpoint").value];
+    if (!base) { status("Neplatná volba API.", true); return; }
+    const active = new AbortController();
+    controller = active;
+    const timeout = setTimeout(() => active.abort(), 90000);
+    byId("submit").disabled = true;
+    result = null;
+    revealed = false;
+    byId("result").hidden = true;
+    byId("output").textContent = "";
+    let login = null;
+    let credentials = null;
+    let devices = null;
+    const body = { username: byId("email").value.trim(),
+      password: byId("password").value, _method: "GET" };
+    byId("password").value = "";
+    try {
+      status("Přihlašuji přímo k vybranému AwoX API…");
+      login = await request(base, "login", body, active.signal);
+      body.password = "";
+      const query = { where: { owner: {
+        __type: "Pointer", className: "_User", objectId: login.objectId
+      } }, _method: "GET" };
+      status("Načítám mesh údaje a zařízení…");
+      credentials = await request(base, "classes/Credential", query, active.signal, login.sessionToken);
+      devices = await request(base, "classes/Device", query, active.signal, login.sessionToken);
+      if (active.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+      result = mapResult(credentials.results, devices.results);
+      byId("summary").textContent = `${result.Credentials.length} mesh sítí, ${result.Devices.length} světel.`;
+      render();
+      byId("result").hidden = false;
+      status("Import dokončen. Výsledek je pouze v paměti této stránky.");
+    } catch (error) {
+      if (error.name === "AbortError") status("Požadavek byl zrušen nebo překročil časový limit.", true);
+      else if (error instanceof TypeError) status(
+        "Síťový požadavek selhal. Prohlížeč může blokovat CORS nebo přesměrování; možná je i chyba sítě. Přesnou příčinu stránka nerozliší. Nepoužívá žádnou náhradní proxy.", true);
+      else status(error.message, true);
+    } finally {
+      clearTimeout(timeout);
+      body.password = "";
+      login = null;
+      credentials = null;
+      devices = null;
+      controller = null;
+      byId("submit").disabled = false;
+    }
+  });
+  byId("clear").addEventListener("click", clear);
+  byId("reveal").addEventListener("click", () => { revealed = !revealed; render(); });
+  window.addEventListener("pagehide", clear);
+</script>
+</html>

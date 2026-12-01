@@ -1,0 +1,179 @@
+# EGLO BLE test
+
+Small, local-only Windows diagnostic page for AwoX/EGLO BLE lights.
+
+## Run
+
+1. Make sure Bluetooth is enabled in Windows and close AwoX Smart Control/HomeControl.
+2. In File Explorer, right-click `start.ps1` and choose **Run with PowerShell**, or run it from PowerShell.
+3. Microsoft Edge opens `http://127.0.0.1:8765/`.
+4. Choose **Vyhledat a připojit**, then select the AwoX lamp in the browser's Bluetooth dialog.
+5. Review the Device Information and AwoX GATT characteristic list. Use **Číst 1911 (stav)** only if you want to inspect the readable status characteristic.
+6. Use **Odpojit** when finished. Press Ctrl+C in the PowerShell window to stop the local server.
+
+If several lights have the same BLE name, temporarily switch off the other lights using their normal wall switches to identify one lamp. Do not reset or unpair them.
+
+## Retrieve mesh data (optional, one-time cloud use)
+
+### Browser page
+
+`mesh-import.html` is a standalone mobile-friendly import page. After starting `start.ps1`,
+open `http://127.0.0.1:8765/mesh-import.html` on the same computer. It sends requests directly
+to the selected AwoX HTTPS endpoint only after submitting the form with explicit consent.
+There is no backend forwarding, external library, persistent browser storage or third-party proxy.
+Passwords are masked; mesh passwords in the result remain hidden until explicitly revealed.
+Use the clear button to cancel requests and remove results. Browser password-manager behavior
+is outside this page's control.
+
+Safari/Edge must be allowed by the AwoX API's CORS policy, including its custom headers.
+Failure does not prove incorrect credentials: browsers cannot distinguish CORS, redirect
+rejection and some network failures. The page does not bypass network restrictions.
+
+The existing launcher listens only on loopback. Its `127.0.0.1` URL **will not work on an
+iPhone**. No public deployment has been created.
+
+### PowerShell importer
+
+The AwoX account password is not the Bluetooth mesh password. If you choose to retrieve the
+mesh credentials from your AwoX account:
+
+1. Open PowerShell in this folder and run:
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\get-mesh-data.ps1
+   ```
+
+2. Read the notice and type `CLOUD` to allow a one-time request to the AwoX cloud endpoints.
+3. Enter your AwoX account email and password in the local PowerShell prompts. The password
+   prompt is masked.
+4. The script retrieves the mesh credential and registered device identifiers. It saves them
+   to `mesh-data.dpapi.txt`, encrypted using Windows DPAPI for your current Windows account.
+
+The script does not save the AwoX account password or the cloud session token. The encrypted
+output is usable only under the same Windows account on the same machine. Keep it private and
+do not send it, screenshots of the PowerShell window, or copied credentials in chat. If you do
+not want AwoX cloud access, do not run this script.
+
+If import fails, diagnostics distinguish invalid JSON, missing required fields, numeric API
+error codes, and an empty device/credential list. JSON returned as text is parsed before use.
+Missing `results` is not counted as one record. Raw responses and API error text are never printed.
+Non-JSON responses include HTTP status, a coarse content-type category and content length in
+diagnostics. Redirects are not followed, so account credentials are not resent to redirect targets.
+
+## Experimental authenticated control (Windows / Edge)
+
+Start `start.ps1`, then open `http://127.0.0.1:8765/control.html` in Microsoft Edge.
+`start.ps1 -NoBrowser` starts the same localhost server without opening a browser.
+The original diagnostic at `/` is still read-only.
+
+1. Close AwoX, nRF Connect and other BLE clients, including the original diagnostic's connection.
+2. For the first test, leave only the selected target lamp powered on; do not reset or unpair it.
+3. Choose a target preset, or enter the MAC, mesh ID and protocol manually.
+   The presets reproduce the four candidate lights from your account listing, not confirmed model identities.
+4. Enter the actual mesh name and **mesh password for the selected service**:
+   `mesh` for `.tlmesh.` devices, `zigbee` for `.zigbee.` devices. `(skryto)` is not a password.
+   Identical mesh names do not prove identical passwords or cross-protocol relay support.
+5. Confirm the target and test consent, then choose the correct lamp in Edge's BLE dialog.
+   Web Bluetooth does not expose its MAC. For classic Telink, the entered MAC must belong to the
+   actual connected peer because it is used in command encryption. Browser `device.id` is not a MAC.
+6. After a `0x0d` login reply, use the single-light On/Off buttons and watch the lamp.
+   Only an explicit button click sends a power command; connecting never changes power.
+7. Disconnect to discard credentials/session data. Reloading requires entering the password again.
+
+The page uses no cloud requests, browser storage, external scripts or third-party services.
+Password input is cleared at connection start; byte buffers are overwritten after use and the session
+key is overwritten on disconnect. JavaScript strings and browser password-manager memory cannot be
+guaranteed zeroed. Never paste passwords or session keys into chat or diagnostic logs.
+
+The control test implements power on/off and experimental brightness, white temperature and RGB for both
+protocol variants. Classic Telink (`mesh`) uses white brightness (1–100%, mapped to 1–127), relative white
+temperature (0–100%, mapped to 0–127), RGB colour (`#RRGGBB`, RGB selector 0x04), and separate colour
+brightness (10–100%, native 10–100). Connect.Z (`zigbee`) maps both brightness buttons to the same overall
+brightness (2–254), white temperature to 153–454 mired, and RGB to hue and saturation using HSL.
+RGB colour selection does not change brightness on Connect.Z; use a brightness button separately.
+Only Apply buttons send settings; dragging a slider or selecting a colour sends nothing.
+Each action sends a single command and does not automatically power on the lamp or change another setting.
+Turn it on first. An RGB white colour is not the tunable-white LEDs. Actual temperature endpoints and
+device support remain unverified, so the UI labels a relative position.
+
+It sends a 17-byte authentication frame on UUID 1914 and commands only on UUID 1912
+(20-byte classic Telink or 17-byte non-Telink Connect.Z).
+No OTA, credential changes, clock/schedule writes, broadcast control, group configuration or notification
+subscription is attempted. This avoids the missing-CCCD problem described for some Connect.Z firmware.
+Rejected or failed operations explicitly invalidate the session; there are no automatic command retries.
+Concurrent commands are rejected rather than queued; completed writes have at least a 340ms gap.
+
+A successful GATT write is **not** confirmation that a lamp obeyed. The visual-confirmation button only
+records your observation. The user physically verified login and manual classic Telink on/off on
+**LED u Domika**, and confirmed on/off on **Tollos**. Brightness, white temperature and RGB still
+require a physical test on Tollos.
+Other lights, group reliability, relaying, automatic state confirmation and exact firmware compatibility
+outside that observed power test remain unverified.
+
+### Local tests and protocol provenance
+
+Open `http://127.0.0.1:8765/control.tests.html`. The tests automatically replace BLE access with mocks,
+use only synthetic credentials, and check complete authentication/power vectors, UTF-8 byte limits,
+classic brightness/temperature/RGB packets and boundaries, invalid input handling,
+Connect.Z setting packets, the exact minimum command interval, rejection/cancellation, and session cleanup
+after disconnect or timeout.
+AES is provided by Web Crypto: encrypting one CBC block with a zero IV yields the ECB block used by
+the protocol; its padding block is discarded. No custom AES implementation or dependency is installed.
+The NIST AES-128 vector and independently computed .NET AES-ECB protocol vectors verify this behavior.
+
+Protocol descriptions consulted (hardware compatibility is not inferred from these):
+- [Classic Telink framing](https://github.com/Leiaz/python-awox-mesh-light/blob/491bf8414f493ee6b1221dec20d03c0984bc0048/awoxmeshlight/packetutils.py)
+- [Non-Telink handshake and frames](https://github.com/paul-schoettl/awox-mesh/blob/cc685e701aa24ebd93c3e90fc9a57012d5637544/docs/protocol.md)
+- [Connect.Z hardware limitations and pacing](https://github.com/paul-schoettl/awox-mesh/blob/cc685e701aa24ebd93c3e90fc9a57012d5637544/docs/hardware.md)
+
+## Safety and scope
+
+- The original diagnostic page is served only from the local computer and contains no cloud requests.
+- The diagnostic page does not request, store, or transmit AwoX account or mesh credentials.
+- It does not write to any BLE characteristic or send light-control commands.
+- It remains a read-only GATT diagnostic. The separate experimental control page requires explicit consent,
+  mesh credentials and the correct target address; exact firmware compatibility still needs a physical test.
+
+The page uses Web Bluetooth and requires a Chromium-based browser with Web Bluetooth enabled. No Python, Node.js, .NET SDK, or package installation is needed.
+
+## iOS starter and GitHub Actions build
+
+The native iOS starter is in `ios/EGLO.xcodeproj`. It has a SwiftUI interface, BLE discovery,
+the AwoX mesh login/key derivation, and explicit single-light On/Off commands for the
+classic Telink and Connect.Z packet formats. Credentials are entered manually and kept
+in memory for the connection; the app does not log in to the AwoX account or call its cloud.
+There is no device/group import, status readback, brightness/color control, scene support,
+or Siri integration yet.
+
+On iPhone, BLE does not reveal the device's MAC address. The app therefore asks you to
+select the BLE peripheral and separately enter that light's MAC address and mesh ID from
+your AwoX device list. The service-specific mesh name/password must also be entered
+(`mesh` or `zigbee` service credentials, not the AwoX account password). Confirm the
+mapping, and for the first test leave only the intended light powered on. Connecting
+authenticates but does not itself switch the light. Each explicit On/Off tap sends one
+command; a successful GATT write is not confirmation that the lamp reacted. The protocol
+implementation has not yet been compiled or physically tested on iOS hardware.
+
+For a first physical test, close AwoX and other BLE apps, use the existing importer above
+to look up the correct mesh credentials and device MAC/address, then scan and select the
+single powered-on target in the iOS app. Choose its matching service, enter its mesh
+metadata, confirm the target, and connect. Do not copy account or mesh passwords into
+chat, logs, or the Git repository.
+
+The GitHub Actions workflow runs fixed protocol-vector tests in an iOS Simulator before
+uploading the IPA. These tests cover login/session-key derivation, both power packet
+variants, and basic input validation; they do not simulate BLE hardware or prove that a
+particular lamp responds.
+
+The workflow at `.github/workflows/ios-build.yml` runs on GitHub's `macos-latest` runner
+when code is pushed to `main` or when manually started from the Actions tab. It builds
+the iOS app without signing and uploads `EGLO-unsigned.ipa` as the
+`eglo-ios-unsigned-ipa` workflow artifact for seven days. Download the artifact from the
+completed workflow run on GitHub.
+
+The IPA is unsigned and is not directly installable from the artifact as-is. For personal
+testing, use a sideloading tool on Windows to sign and install it with an Apple account;
+free-account provisioning may expire after seven days. TestFlight and App Store releases
+require an Apple Developer Program membership, valid signing credentials, and a production
+review/release workflow. Replace the sample bundle identifier `cz.eglo.lights` before
+publishing.

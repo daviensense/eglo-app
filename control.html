@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>EGLO – test ovládání</title>
+  <style>
+    body { font: 16px/1.5 "Segoe UI",sans-serif; max-width: 820px; margin: auto; padding: 24px; background: #f3f6f8; color: #17212b; }
+    section { margin: 16px 0; padding: 18px; background: white; border: 1px solid #d5dee5; border-radius: 10px; }
+    .warning { border-left: 5px solid #bd6b00; }
+    label { display: block; margin: 12px 0; }
+    input:not([type=checkbox]), select { box-sizing: border-box; width: 100%; padding: 9px; font: inherit; }
+    input[type=color] { height: 54px; }
+    button { padding: 12px; margin: 6px 6px 6px 0; border: 0; border-radius: 6px; background: #145da0; color: white; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #101820; color: #e6edf3; padding: 14px; max-height: 260px; overflow: auto; }
+    #status[data-error=true] { color: #a12622; }
+    fieldset { border: 0; padding: 0; min-width: 0; }
+  </style>
+</head>
+<body>
+  <h1>EGLO – test ovládání jednoho světla</h1>
+  <p><a href="./">Zpět na diagnostiku pouze pro čtení</a></p>
+  <section class="warning">
+    <strong>Experimentální protokol; přesný firmware zatím nebyl ověřen.</strong>
+    <p>Určeno pro Windows a Edge přes localhost, ne pro Safari/Scriptable.
+    Žádný cloud, reset, OTA, změna hesla, skupin nebo adres. Přihlášení, zapnutí/vypnutí
+    i experimentální nastavení jasu, teploty bílé a RGB.</p>
+    <p>Zavři AwoX i nRF Connect a odpoj ostatní diagnostické aplikace. Pro první test nech
+    zapnuté jen jedno cílové světlo. Web Bluetooth nezobrazuje skutečnou MAC adresu:
+    ID prohlížeče není MAC. U klasického Telink musí ručně zadaná MAC odpovídat připojenému světlu.</p>
+  </section>
+  <section>
+    <form id="login" autocomplete="off">
+      <fieldset id="settings">
+        <label>Cílové světlo z tvého výpisu
+          <select id="preset">
+            <option value="tv">TV stěna LED</option>
+            <option value="front">EGLO přední</option>
+            <option value="rear">EGLO zadní</option>
+            <option value="domik">LED u Domika</option>
+            <option value="manual">Jiné světlo – vyplnit ručně</option>
+          </select>
+        </label>
+        <label>Protokol a odpovídající mesh heslo
+          <select id="protocol">
+            <option value="mesh">mesh / tlmesh – klasický Telink (20 bajtů)</option>
+            <option value="zigbee">zigbee – experimentální Connect.Z (17 bajtů)</option>
+          </select>
+        </label>
+        <label>MAC připojovaného světla
+          <input id="mac" required placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off">
+        </label>
+        <label>Mesh ID cílového světla
+          <input id="meshId" required inputmode="numeric" pattern="[0-9]+" autocomplete="off">
+        </label>
+        <label>Mesh název (nikoli e-mail účtu)
+          <input id="meshName" value="y3o5jAWu" required autocomplete="off" spellcheck="false">
+        </label>
+        <label>Mesh heslo pro zvolenou službu (nikoli heslo účtu)
+          <input id="meshPassword" type="password" required autocomplete="off">
+        </label>
+        <label><input id="confirmed" type="checkbox" required>
+          Potvrzuji správné cílové světlo, jeho MAC a Mesh ID a souhlasím s testovacími zápisy.</label>
+      </fieldset>
+      <button id="connect" type="submit">Vybrat světlo a přihlásit</button>
+      <button id="disconnect" type="button">Odpojit a vymazat údaje</button>
+    </form>
+    <p id="status" role="status" aria-live="polite">Odpojeno. Žádný příkaz nebyl odeslán.</p>
+    <p>Heslo se neukládá a po zahájení připojení zmizí z formuláře.
+    Dočasný session klíč se odstraní při odpojení. Správa hesel prohlížeče a úplné
+    vymazání řetězců z paměti nejsou pod kontrolou stránky.</p>
+  </section>
+  <section>
+    <h2>Ruční test</h2>
+    <button id="on" type="button" disabled>Zapnout vybrané světlo</button>
+    <button id="off" type="button" disabled>Vypnout vybrané světlo</button>
+    <p>Nedochází k automatickému opakování ani hromadnému ovládání. Příkazy jsou
+    sériové s minimálním odstupem 340 ms. Reakci sleduj přímo na světle.</p>
+    <button id="observed" type="button" disabled>Potvrzuji pohledem: světlo reagovalo</button>
+  </section>
+  <section>
+    <h2>Jas, bílá a RGB</h2>
+    <p>Nejprve světlo zapni. Posuvníky ukazují
+    požadované hodnoty, nikoli přečtený stav. Změny se odešlou jen příslušným tlačítkem.</p>
+    <p>Jas, teplota a RGB jsou experimentální. U klasického Telink jsou jasy bílé a RGB
+    samostatné; u Connect.Z obě tlačítka jasu nastavují stejný celkový jas.</p>
+    <fieldset id="lightSettings" disabled>
+      <label>Jas bílé: <output id="whiteBrightnessValue" for="whiteBrightness">50 %</output>
+        <input id="whiteBrightness" type="range" min="1" max="100" step="1" value="50">
+      </label>
+      <button id="applyWhiteBrightness" type="button">Použít jas bílé</button>
+      <label>Poloha teploty bílé: <output id="whiteTemperatureValue" for="whiteTemperature">50 %</output>
+        <input id="whiteTemperature" type="range" min="0" max="100" step="1" value="50">
+      </label>
+      <p>Relativní rozsah 0–100 %, nikoli kelviny. Směr a skutečné krajní teploty
+      ověř na svém světle; Connect.Z používá rozsah 153–454 mired.</p>
+      <button id="applyWhiteTemperature" type="button">Použít teplotu bílé</button>
+      <label>RGB barva
+        <input id="rgb" type="color" value="#ff0000">
+      </label>
+      <button id="applyRgb" type="button">Použít RGB barvu</button>
+      <label>Jas RGB: <output id="colorBrightnessValue" for="colorBrightness">50 %</output>
+        <input id="colorBrightness" type="range" min="10" max="100" step="1" value="50">
+      </label>
+      <p>Spodní hranice barevného jasu je pro tento test 10 %. U Connect.Z se z RGB
+      přenáší odstín a sytost, nikoli jas; ten nastav samostatně. Volba bílé barvy
+      v RGB nenahrazuje samostatné bílé LED.</p>
+      <button id="applyColorBrightness" type="button">Použít jas RGB</button>
+    </fieldset>
+  </section>
+  <section>
+    <h2>Výpis bez tajných údajů</h2>
+    <pre id="log">Připraveno.</pre>
+    <button id="clearLog" type="button">Vymazat výpis</button>
+  </section>
+  <script src="./awox-protocol.js"></script>
+  <script src="./ble-control.js"></script>
+  <script>
+    "use strict";
+    const $ = id => document.getElementById(id);
+    const presets = {
+      tv: ["mesh", "a4:c1:38:28:6d:c1", 28097],
+      front: ["zigbee", "a4:c1:38:97:89:9c", 28958],
+      rear: ["zigbee", "a4:c1:38:e8:84:fc", 37990],
+      domik: ["mesh", "a4:c1:38:d6:dc:ba", 23738]
+    };
+    function report(text, error = false) {
+      $("status").textContent = text;
+      $("status").dataset.error = String(error);
+      $("log").textContent += `\n[${new Date().toLocaleTimeString()}] ${text}`;
+      $("log").scrollTop = $("log").scrollHeight;
+    }
+    const control = new AwoxControl(report, state => {
+      $("settings").disabled = state.busy || state.ready;
+      $("connect").disabled = state.busy || state.ready;
+      $("on").disabled = $("off").disabled = !state.ready || state.busy;
+      $("lightSettings").disabled = !state.ready || state.busy;
+      if (!state.ready) $("observed").disabled = true;
+    });
+    function preset() {
+      const values = presets[$("preset").value];
+      $("protocol").value = values ? values[0] : "mesh";
+      $("mac").value = values ? values[1] : "";
+      $("meshId").value = values ? String(values[2]) : "";
+      $("meshPassword").value = "";
+      $("confirmed").checked = false;
+    }
+    $("preset").addEventListener("change", preset);
+    $("protocol").addEventListener("change", () => {
+      $("meshPassword").value = "";
+      $("confirmed").checked = false;
+    });
+    $("login").addEventListener("submit", async event => {
+      event.preventDefault();
+      const password = $("meshPassword").value;
+      $("meshPassword").value = "";
+      $("observed").disabled = true;
+      try {
+        report("Vyber v dialogu Edge správné světlo.");
+        await control.connect({
+          protocol: $("protocol").value, mac: $("mac").value.trim(), meshId: $("meshId").value
+        }, $("meshName").value, password, $("confirmed").checked);
+      } catch (error) {
+        report(`Přihlášení selhalo (${error.name}). ${error.message}`, true);
+      }
+    });
+    function clear() {
+      control.disconnect();
+      $("meshPassword").value = "";
+      $("meshName").value = "";
+      $("confirmed").checked = false;
+      report("Odpojeno. Mesh heslo, název a session klíč odstraněny.");
+    }
+    $("disconnect").addEventListener("click", clear);
+    const actions = [
+      ["on", () => control.power(true)],
+      ["off", () => control.power(false)],
+      ["applyWhiteBrightness", () => control.setting("whiteBrightness", Number($("whiteBrightness").value))],
+      ["applyWhiteTemperature", () => control.setting("whiteTemperature", Number($("whiteTemperature").value))],
+      ["applyRgb", () => control.setting("rgb", $("rgb").value)],
+      ["applyColorBrightness", () => control.setting("colorBrightness", Number($("colorBrightness").value))]
+    ];
+    for (const [id, action] of actions) {
+      $(id).addEventListener("click", async () => {
+        $("observed").disabled = true;
+        try {
+          await action();
+          $("observed").disabled = false;
+        } catch (error) { report(`Příkaz selhal (${error.name}). ${error.message}`, true); }
+      });
+    }
+    for (const id of ["whiteBrightness", "whiteTemperature", "colorBrightness"]) {
+      $(id).addEventListener("input", () => { $(`${id}Value`).value = `${$(id).value} %`; });
+    }
+    $("observed").addEventListener("click", () => {
+      report("Uživatel potvrdil viditelnou reakci světla; nejde o automatické potvrzení protokolu.");
+      $("observed").disabled = true;
+    });
+    $("clearLog").addEventListener("click", () => { $("log").textContent = ""; });
+    window.addEventListener("pagehide", clear);
+    preset();
+    if (!isSecureContext || !navigator.bluetooth || !crypto.subtle) {
+      $("connect").disabled = true;
+      report("Otevři test v Edge na http://127.0.0.1:8765/control.html.", true);
+    }
+  </script>
+</body>
+</html>
