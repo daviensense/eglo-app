@@ -54,8 +54,12 @@ enum AwoxMeshProtocol {
             throw ProtocolError.invalid("Přihlášení vyžaduje 8 náhodných bajtů.")
         }
         var combined = try combine(name: name, password: password)
-        defer { wipe(&combined) }
-        var proof = try encryptBlock(key: random, block: combined)
+        var loginKey = random + [UInt8](repeating: 0, count: 8)
+        defer {
+            wipe(&combined)
+            wipe(&loginKey)
+        }
+        var proof = try encryptBlock(key: loginKey, block: combined)
         defer { wipe(&proof) }
         return [0x0c] + random + Array(proof.prefix(8))
     }
