@@ -146,26 +146,25 @@ final class AwoxMeshProtocolTests: XCTestCase {
         XCTAssertEqual(updated.credentialIDs, [remaining.id: credential.id])
     }
 
-    func testCloudImportUsesSessionAndFetchesEveryPage() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [CloudMockProtocol.self]
-        let session = URLSession(configuration: configuration)
-        let finished = expectation(description: "cloud import")
+    func testCloudImportBuildsRequestsAndFetchesEveryPage() async throws {
         var deviceSkips: [Int] = []
-        CloudMockProtocol.handler = { request in
+        let result = try await AwoxCloud.importLights(
+            email: " user@example.com ", password: "account-password", endpoint: .control
+        ) { request in
             XCTAssertEqual(request.url?.host, "l4hparse-prod.awox.cloud")
             XCTAssertEqual(request.httpMethod, "POST")
             let body = try XCTUnwrap(request.httpBody)
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let responseBody: [String: Any]
             switch request.url?.path {
             case "/parse/login":
                 XCTAssertEqual(json["username"] as? String, "user@example.com")
                 XCTAssertEqual(json["password"] as? String, "account-password")
                 XCTAssertNil(request.value(forHTTPHeaderField: "X-Parse-Session-Token"))
-                return ["objectId": "user", "sessionToken": "token"]
+                responseBody = ["objectId": "user", "sessionToken": "token"]
             case "/parse/classes/Credential":
                 XCTAssertEqual(request.value(forHTTPHeaderField: "X-Parse-Session-Token"), "token")
-                return ["results": [["service": "mesh", "client_id": "network", "access_token": "secret"]]]
+                responseBody = ["results": [["service": "mesh", "client_id": "network", "access_token": "secret"]]]
             case "/parse/classes/Device":
                 XCTAssertEqual(request.value(forHTTPHeaderField: "X-Parse-Session-Token"), "token")
                 let skip = try XCTUnwrap(json["skip"] as? Int)
@@ -175,26 +174,34 @@ final class AwoxMeshProtocolTests: XCTestCase {
                     ["macAddress": String(format: "11:22:33:44:55:%02X", index),
                      "address": index + 1, "type": "x.tlmesh.y"] as [String: Any]
                 }
-                return ["results": rows]
+                responseBody = ["results": rows]
             default:
                 throw LibraryError.invalidResponse("Unexpected mock request")
             }
+            let data = try JSONSerialization.data(withJSONObject: responseBody)
+            let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200,
+                                                       httpVersion: nil, headerFields: nil))
+            return (data, response)
         }
-        Task {
-            do {
-                let result = try await AwoxCloud.importLights(email: " user@example.com ", password: "account-password",
-                                                               endpoint: .control, session: session)
-                XCTAssertEqual(result.lights.count, 101)
-                XCTAssertEqual(deviceSkips, [0, 100])
-                XCTAssertEqual(result.credentials.first?.name, "network")
-            } catch {
-                XCTFail("Import failed: \(error)")
+        XCTAssertEqual(result.lights.count, 101)
+        XCTAssertEqual(deviceSkips, [0, 100])
+        XCTAssertEqual(result.credentials.first?.name, "network")
+    }
+
+    func testCloudImportPropagatesHTTPFailure() async throws {
+        do {
+            _ = try await AwoxCloud.importLights(email: "user@example.com", password: "account-password",
+                                                 endpoint: .control) { request in
+                let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 401,
+                                                           httpVersion: nil, headerFields: nil))
+                return (Data(), response)
             }
-            finished.fulfill()
+            XCTFail("Import must reject an HTTP error")
+        } catch LibraryError.http(let status) {
+            XCTAssertEqual(status, 401)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
         }
-        wait(for: [finished], timeout: 10)
-        session.invalidateAndCancel()
-        CloudMockProtocol.handler = nil
     }
 
     @MainActor
@@ -255,30 +262,6 @@ final class AwoxMeshProtocolTests: XCTestCase {
         func setLight(_ setting: AwoxLightSetting) async throws { events.append("setting") }
 
         private enum Failure: Error { case connection }
-    }
-
-    private final class CloudMockProtocol: URLProtocol {
-        static var handler: ((URLRequest) throws -> [String: Any])?
-
-        override class func canInit(with request: URLRequest) -> Bool { true }
-        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-        override func startLoading() {
-            do {
-                let handler = try XCTUnwrap(Self.handler)
-                let json = try handler(request)
-                let data = try JSONSerialization.data(withJSONObject: json)
-                let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200,
-                                                           httpVersion: nil, headerFields: nil))
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: data)
-                client?.urlProtocolDidFinishLoading(self)
-            } catch {
-                client?.urlProtocol(self, didFailWithError: error)
-            }
-        }
-
-        override func stopLoading() {}
     }
 
     private func bytes(_ hex: String) -> [UInt8] {

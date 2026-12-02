@@ -190,8 +190,10 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 enum AwoxCloud {
+    typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
+
     static func importLights(email: String, password: String, endpoint: CloudEndpoint,
-                             session suppliedSession: URLSession? = nil) async throws
+                             transport suppliedTransport: Transport? = nil) async throws
         -> (credentials: [ImportedCredential], lights: [ImportedLight]) {
         let username = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !username.isEmpty, !password.isEmpty else {
@@ -202,26 +204,29 @@ enum AwoxCloud {
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.timeoutIntervalForRequest = 30
-        let session = suppliedSession ?? URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
-        defer { if suppliedSession == nil { session.invalidateAndCancel() } }
-        let login = try await request(session: session, endpoint: endpoint, path: "login",
+        let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let transport: Transport = suppliedTransport ?? { request in
+            try await session.data(for: request)
+        }
+        let login = try await request(transport: transport, endpoint: endpoint, path: "login",
                                       body: ["username": username, "password": password, "_method": "GET"], token: nil)
         guard let objectID = login["objectId"] as? String, !objectID.isEmpty,
               let token = login["sessionToken"] as? String, !token.isEmpty else {
             throw LibraryError.invalidResponse("Přihlášení nevrátilo ID účtu nebo session token.")
         }
         let owner: [String: Any] = ["__type": "Pointer", "className": "_User", "objectId": objectID]
-        let credentials = try await fetchAll(session: session, endpoint: endpoint, path: "classes/Credential", owner: owner, token: token)
-        let devices = try await fetchAll(session: session, endpoint: endpoint, path: "classes/Device", owner: owner, token: token)
+        let credentials = try await fetchAll(transport: transport, endpoint: endpoint, path: "classes/Credential", owner: owner, token: token)
+        let devices = try await fetchAll(transport: transport, endpoint: endpoint, path: "classes/Device", owner: owner, token: token)
         return try map(credentials: credentials, devices: devices)
     }
 
-    private static func fetchAll(session: URLSession, endpoint: CloudEndpoint, path: String,
+    private static func fetchAll(transport: Transport, endpoint: CloudEndpoint, path: String,
                                  owner: [String: Any], token: String) async throws -> [[String: Any]] {
         var rows: [[String: Any]] = []
         let pageSize = 100
         while true {
-            let response = try await request(session: session, endpoint: endpoint, path: path,
+            let response = try await request(transport: transport, endpoint: endpoint, path: path,
                                              body: ["where": ["owner": owner], "_method": "GET",
                                                     "limit": pageSize, "skip": rows.count, "order": "objectId"], token: token)
             guard let page = response["results"] as? [[String: Any]] else {
@@ -235,7 +240,7 @@ enum AwoxCloud {
         }
     }
 
-    private static func request(session: URLSession, endpoint: CloudEndpoint, path: String,
+    private static func request(transport: Transport, endpoint: CloudEndpoint, path: String,
                                 body: [String: Any], token: String?) async throws -> [String: Any] {
         var request = URLRequest(url: endpoint.baseURL.appendingPathComponent(path))
         request.httpMethod = "POST"
@@ -245,7 +250,7 @@ enum AwoxCloud {
         request.setValue("PyR3yV65rytEicteNlQHSVNpAGvCByOrsLiEqJtI", forHTTPHeaderField: "X-Parse-Client-Key")
         request.setValue("67c229d7-2a9e-4ab0-b278-36ac4c866302", forHTTPHeaderField: "X-Parse-Installation-Id")
         if let token { request.setValue(token, forHTTPHeaderField: "X-Parse-Session-Token") }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await transport(request)
         guard let response = response as? HTTPURLResponse else {
             throw LibraryError.invalidResponse("AwoX cloud nevrátil HTTP odpověď.")
         }
