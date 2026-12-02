@@ -1,7 +1,7 @@
 import CommonCrypto
 import Foundation
 
-enum AwoxService: String, CaseIterable, Identifiable, Hashable {
+enum AwoxService: String, CaseIterable, Identifiable, Hashable, Codable {
     case mesh
     case zigbee
 
@@ -21,8 +21,37 @@ struct AwoxTarget {
     let meshID: UInt16
 }
 
+enum AwoxLightSetting {
+    case whiteBrightness(Int)
+    case whiteTemperature(Int)
+    case colorBrightness(Int)
+    case rgb(UInt8, UInt8, UInt8)
+}
+
 enum AwoxMeshProtocol {
     private static let maximumCredentialBytes = 16
+
+    static func color(hue: Double, saturation: Double) throws -> AwoxLightSetting {
+        guard hue.isFinite, saturation.isFinite, (0...1).contains(hue), (0...1).contains(saturation) else {
+            throw ProtocolError.invalid("Odstín i sytost musí být v rozsahu 0–100 %.")
+        }
+        let scaledHue = (hue == 1 ? 0 : hue) * 6
+        let chroma = saturation
+        let x = chroma * (1 - abs(scaledHue.truncatingRemainder(dividingBy: 2) - 1))
+        let channels: (Double, Double, Double)
+        switch Int(scaledHue) {
+        case 0: channels = (chroma, x, 0)
+        case 1: channels = (x, chroma, 0)
+        case 2: channels = (0, chroma, x)
+        case 3: channels = (0, x, chroma)
+        case 4: channels = (x, 0, chroma)
+        default: channels = (chroma, 0, x)
+        }
+        let offset = 1 - chroma
+        return .rgb(UInt8(((channels.0 + offset) * 255).rounded()),
+                    UInt8(((channels.1 + offset) * 255).rounded()),
+                    UInt8(((channels.2 + offset) * 255).rounded()))
+    }
 
     static func credentialBytes(_ value: String, label: String) throws -> [UInt8] {
         let bytes = Array(value.utf8)
@@ -95,23 +124,84 @@ enum AwoxMeshProtocol {
             throw ProtocolError.invalid("Chybí platný session klíč.")
         }
         if target.service == .zigbee {
-            let body: [UInt8] = [
-                6, UInt8(target.meshID >> 8), UInt8(target.meshID & 0xff), 1, 6, 0,
-                isOn ? 1 : 0
-            ]
-            var plain = [UInt8](repeating: 0, count: 16)
-            plain[0] = crc8(body)
-            plain.replaceSubrange(1..<(body.count + 1), with: body)
-            let encrypted = try encryptBlock(key: key, block: plain)
-            return [UInt8(target.meshID >> 8 == 0x80 ? 1 : 0)] + encrypted
+            return try makeConnectZPacket(key: key, target: target, high: 6, low: 0, data: [isOn ? 1 : 0])
         }
-        return try makeClassicPowerPacket(key: key, target: target, isOn: isOn, sequence: sequence)
+        return try makeClassicPacket(key: key, target: target, opcode: 0xd0, data: [isOn ? 1 : 0], sequence: sequence)
     }
 
-    private static func makeClassicPowerPacket(
+    static func makeSettingPacket(
         key: [UInt8],
         target: AwoxTarget,
-        isOn: Bool,
+        setting: AwoxLightSetting,
+        sequence: UInt32
+    ) throws -> [UInt8] {
+        guard key.count == 16 else {
+            throw ProtocolError.invalid("Chybí platný session klíč.")
+        }
+        let opcode: UInt8
+        let data: [UInt8]
+        switch setting {
+        case .whiteBrightness(let value):
+            guard (1...100).contains(value) else { throw ProtocolError.invalid("Jas bílé musí být 1–100 %.") }
+            opcode = 0xf1
+            data = [UInt8((Double(value) * 127 / 100).rounded())]
+        case .whiteTemperature(let value):
+            guard (0...100).contains(value) else { throw ProtocolError.invalid("Teplota bílé musí být 0–100 %.") }
+            opcode = 0xf0
+            data = [UInt8((Double(value) * 127 / 100).rounded())]
+        case .colorBrightness(let value):
+            guard (10...100).contains(value) else { throw ProtocolError.invalid("Jas barvy musí být 10–100 %.") }
+            opcode = 0xf2
+            data = [UInt8(value)]
+        case .rgb(let red, let green, let blue):
+            opcode = 0xe2
+            data = [4, red, green, blue]
+        }
+        if target.service == .mesh {
+            return try makeClassicPacket(key: key, target: target, opcode: opcode, data: data, sequence: sequence)
+        }
+        switch setting {
+        case .whiteBrightness(let value), .colorBrightness(let value):
+            let brightness = UInt8(2 + (Double(value) * 252 / 100).rounded())
+            return try makeConnectZPacket(key: key, target: target, high: 8, low: 0, data: [4, brightness, 2, 0, 0, 0, 0])
+        case .whiteTemperature(let value):
+            let mired = 153 + Int((Double(value) * 301 / 100).rounded(.toNearestOrEven))
+            return try makeConnectZPacket(key: key, target: target, high: 0, low: 3, data: [
+                10, UInt8(mired & 0xff), UInt8(mired >> 8), 2, 0
+            ])
+        case .rgb(let red, let green, let blue):
+            let r = Double(red) / 255, g = Double(green) / 255, b = Double(blue) / 255
+            let maximum = max(r, g, b), minimum = min(r, g, b), delta = maximum - minimum
+            let lightness = (maximum + minimum) / 2
+            let saturation = delta == 0 ? 0 : delta / (1 - abs(2 * lightness - 1))
+            var hue: Double = 0
+            if delta != 0 {
+                if maximum == r { hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6) }
+                else if maximum == g { hue = (b - r) / delta + 2 }
+                else { hue = (r - g) / delta + 4 }
+                hue = (hue + 6).truncatingRemainder(dividingBy: 6)
+            }
+            return try makeConnectZPacket(key: key, target: target, high: 0, low: 3, data: [
+                6, UInt8((hue * 254 / 6).rounded(.down)), UInt8((saturation * 254).rounded(.down)), 2, 0
+            ])
+        }
+    }
+
+    private static func makeConnectZPacket(
+        key: [UInt8], target: AwoxTarget, high: UInt8, low: UInt8, data: [UInt8]
+    ) throws -> [UInt8] {
+        let body = [UInt8(data.count + 5), UInt8(target.meshID >> 8), UInt8(target.meshID & 0xff), 1, high, low] + data
+        var plain = [UInt8](repeating: 0, count: 16)
+        plain[0] = crc8(body)
+        plain.replaceSubrange(1..<(body.count + 1), with: body)
+        return [target.meshID >> 8 == 0x80 ? 1 : 0] + (try encryptBlock(key: key, block: plain))
+    }
+
+    private static func makeClassicPacket(
+        key: [UInt8],
+        target: AwoxTarget,
+        opcode: UInt8,
+        data: [UInt8],
         sequence: UInt32
     ) throws -> [UInt8] {
         guard (1...0x00ff_ffff).contains(sequence) else {
@@ -132,11 +222,11 @@ enum AwoxMeshProtocol {
         payload.replaceSubrange(0..<5, with: [
             UInt8(target.meshID & 0xff),
             UInt8(target.meshID >> 8),
-            0xd0,
+            opcode,
             0x60,
             1
         ])
-        payload[5] = isOn ? 1 : 0
+        payload.replaceSubrange(5..<(5 + data.count), with: data)
 
         var checkBase = [UInt8](repeating: 0, count: 16)
         checkBase.replaceSubrange(0..<8, with: nonce)

@@ -1,5 +1,5 @@
 import Combine
-import CoreBluetooth
+@preconcurrency import CoreBluetooth
 import Foundation
 
 struct DiscoveredDevice: Identifiable {
@@ -11,7 +11,43 @@ struct DiscoveredDevice: Identifiable {
     var id: UUID { identifier }
 }
 
-final class BluetoothScanner: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+struct PairedLight {
+    let light: ImportedLight
+    let credential: ImportedCredential
+    let peripheralID: UUID
+}
+
+enum LightCommand {
+    case power(Bool)
+    case setting(AwoxLightSetting)
+}
+
+@MainActor
+protocol LightCommandSession: AnyObject {
+    var isAuthenticated: Bool { get }
+    func connectRemembered(_ pairing: PairedLight) async throws
+    func setPower(_ isOn: Bool) async throws
+    func setLight(_ setting: AwoxLightSetting) async throws
+}
+
+@MainActor
+enum LightCommandRunner {
+    static func send(_ command: LightCommand, using session: LightCommandSession, pairing: PairedLight?) async throws {
+        if !session.isAuthenticated {
+            guard let pairing else { throw BluetoothError.notAuthenticated }
+            try await session.connectRemembered(pairing)
+        }
+        guard session.isAuthenticated else { throw BluetoothError.notAuthenticated }
+        switch command {
+        case .power(let isOn): try await session.setPower(isOn)
+        case .setting(let setting): try await session.setLight(setting)
+        }
+    }
+}
+
+@MainActor
+final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
+                              @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
     @Published private(set) var devices: [DiscoveredDevice] = []
     @Published private(set) var status = "Kontroluji Bluetooth…"
     @Published private(set) var isScanning = false
@@ -70,6 +106,35 @@ final class BluetoothScanner: NSObject, ObservableObject, CBCentralManagerDelega
         if central.state == .poweredOn {
             status = "Hledání zastaveno."
         }
+    }
+
+    func restoreDevice(_ identifier: UUID) -> Bool {
+        guard central.state == .poweredOn,
+              let peripheral = central.retrievePeripherals(withIdentifiers: [identifier]).first else { return false }
+        if !devices.contains(where: { $0.id == identifier }) {
+            devices.append(DiscoveredDevice(identifier: identifier, peripheral: peripheral,
+                                            name: peripheral.name ?? "Uložené BLE zařízení", rssi: 0))
+        }
+        return true
+    }
+
+    func connectRemembered(_ pairing: PairedLight) async throws {
+        guard !isBusy, !isAuthenticated else { throw BluetoothError.operationInProgress }
+        let deadline = Date().addingTimeInterval(5)
+        while central.state == .unknown || central.state == .resetting {
+            guard Date() < deadline else { throw BluetoothError.bluetoothUnavailable }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard central.state == .poweredOn else { throw BluetoothError.bluetoothUnavailable }
+        guard restoreDevice(pairing.peripheralID),
+              let device = devices.first(where: { $0.id == pairing.peripheralID }) else {
+            throw BluetoothError.rememberedDeviceUnavailable
+        }
+        try await connectAndAuthenticate(
+            device: device, service: pairing.credential.service, mac: pairing.light.mac,
+            meshID: String(pairing.light.meshID), meshName: pairing.credential.name,
+            meshPassword: pairing.credential.password
+        )
     }
 
     func connectAndAuthenticate(
@@ -169,12 +234,32 @@ final class BluetoothScanner: NSObject, ObservableObject, CBCentralManagerDelega
     }
 
     func setPower(_ isOn: Bool) async throws {
+        try await sendCommand(label: isOn ? "Zapnutí" : "Vypnutí") { key, destination, sequence in
+            try AwoxMeshProtocol.makePowerPacket(key: key, target: destination, isOn: isOn, sequence: sequence)
+        }
+    }
+
+    func setLight(_ setting: AwoxLightSetting) async throws {
+        try await sendCommand(label: "Nastavení světla") { key, destination, sequence in
+            try AwoxMeshProtocol.makeSettingPacket(key: key, target: destination, setting: setting, sequence: sequence)
+        }
+    }
+
+    private func sendCommand(
+        label: String,
+        makePacket: ([UInt8], AwoxTarget, UInt32) throws -> [UInt8]
+    ) async throws {
         guard !isBusy, isAuthenticated, let key = sessionKey,
               let destination = target,
               let peripheral = selectedPeripheral,
               let characteristic = commandCharacteristic else {
             throw BluetoothError.notAuthenticated
         }
+        guard sequence < 0x00ff_ffff else {
+            throw BluetoothError.sequenceExhausted
+        }
+        let nextSequence = sequence + 1
+        let packet = try makePacket(key, destination, nextSequence)
 
         isBusy = true
         defer { isBusy = false }
@@ -188,20 +273,11 @@ final class BluetoothScanner: NSObject, ObservableObject, CBCentralManagerDelega
             guard isAuthenticated, peripheral.state == .connected else {
                 throw BluetoothError.notAuthenticated
             }
-            guard sequence < 0x00ff_ffff else {
-                throw BluetoothError.sequenceExhausted
-            }
-            sequence += 1
-            let packet = try AwoxMeshProtocol.makePowerPacket(
-                key: key,
-                target: destination,
-                isOn: isOn,
-                sequence: sequence
-            )
+            sequence = nextSequence
             let acknowledged = try await write(packet, to: characteristic)
             lastCommandTime = Date()
             let writeStatus = acknowledged ? "BLE zápis dokončen" : "odesláno bez BLE potvrzení"
-            status = "\(isOn ? "Zapnutí" : "Vypnutí"): \(writeStatus). Reakci zkontroluj pohledem."
+            status = "\(label): \(writeStatus). Reakci zkontroluj pohledem."
         } catch {
             tearDown()
             status = "Příkaz selhal; mesh session byla ukončena: \(error.localizedDescription)"
@@ -210,6 +286,7 @@ final class BluetoothScanner: NSObject, ObservableObject, CBCentralManagerDelega
     }
 
     func disconnect() {
+        failPending(BluetoothError.disconnected)
         tearDown()
         status = "Odpojeno. Mesh session klíč byl odstraněn."
     }
@@ -446,6 +523,7 @@ private enum BluetoothError: LocalizedError {
     case loginTimedOut
     case operationTimedOut
     case notAuthenticated
+    case rememberedDeviceUnavailable
     case sequenceExhausted
 
     var errorDescription: String? {
@@ -460,6 +538,7 @@ private enum BluetoothError: LocalizedError {
         case .loginTimedOut: "Světlo nepotvrdilo mesh přihlášení včas."
         case .operationTimedOut: "Bluetooth operace překročila časový limit."
         case .notAuthenticated: "Nejprve se přihlas ke světlu."
+        case .rememberedDeviceUnavailable: "Uložené BLE zařízení není dostupné. Zruš jeho přiřazení v seznamu světel a přiřaď ho znovu."
         case .sequenceExhausted: "Pořadové číslo vyčerpáno; odpoj a přihlas se znovu."
         }
     }

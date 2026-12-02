@@ -136,34 +136,58 @@ Protocol descriptions consulted (hardware compatibility is not inferred from the
 
 The page uses Web Bluetooth and requires a Chromium-based browser with Web Bluetooth enabled. No Python, Node.js, .NET SDK, or package installation is needed.
 
-## iOS starter and GitHub Actions build
+## iOS application and GitHub Actions build
 
-The native iOS starter is in `ios/EGLO.xcodeproj`. It has a SwiftUI interface, BLE discovery,
-the AwoX mesh login/key derivation, and explicit single-light On/Off commands for the
-classic Telink and Connect.Z packet formats. Credentials are entered manually and kept
-in memory for the connection; the app does not log in to the AwoX account or call its cloud.
-There is no device/group import, status readback, brightness/color control, scene support,
-or Siri integration yet.
+The native project is `ios/EGLO.xcodeproj`. The light library opens on launch; alternatively
+choose **Moje světla a import**. Select the
+correct AwoX Smart Control or HomeControl endpoint, and submit your account email and
+password to import lights and mesh credentials directly from AwoX over HTTPS. The request
+is explicit, redirects are rejected, and the account password and cloud session token
+are not saved. Mesh credentials, imported device data, groups and BLE associations are
+stored together in the iOS Keychain with `WhenUnlockedThisDeviceOnly` protection: they
+are not migrated to another device through a backup. Import is not repeated on launch;
+use **Aktualizovat z AwoX cloudu** to refresh the list. A failed import leaves the old
+library intact. Refresh removes group members no longer present in the returned list.
 
-On iPhone, BLE does not reveal the device's MAC address. The app therefore asks you to
-select the BLE peripheral and separately enter that light's MAC address and mesh ID from
-your AwoX device list. The service-specific mesh name/password must also be entered
-(`mesh` or `zigbee` service credentials, not the AwoX account password). Confirm the
-mapping, and for the first test leave only the intended light powered on. Connecting
-authenticates but does not itself switch the light. Each explicit On/Off tap sends one
-command; a successful GATT write is not confirmation that the lamp reacted. The protocol
-implementation has not yet been compiled or physically tested on iOS hardware.
+The app declares a launch screen so iOS uses the device's native screen size rather than
+the legacy compatibility viewport. The library, import and group screens use full-screen
+presentations, while controls still respect the notch and home-indicator safe areas.
+The build workflow checks the generated launch-screen entry. Verify the resulting build
+on the iPhone, including rotation and larger accessibility text.
 
-For a first physical test, close AwoX and other BLE apps, use the existing importer above
-to look up the correct mesh credentials and device MAC/address, then scan and select the
-single powered-on target in the iOS app. Choose its matching service, enter its mesh
-metadata, confirm the target, and connect. Do not copy account or mesh passwords into
+iOS does not expose a peripheral's MAC, and BLE names need not be unique. For each light
+initially select the imported light and its mesh network if requested, scan, select the
+corresponding BLE peripheral, confirm the mapping, and connect. For the first mapping,
+leave only the intended light powered on; do not reset it. After successful authentication
+the app remembers the iOS peripheral identifier and reuses it when possible. This manual
+identity confirmation cannot be safely inferred from the cloud JSON or a shared BLE name.
+Swipe an imported light to remove an incorrect saved association and pair it again.
+After pairing, select the light and tap an action: the app connects and authenticates
+automatically if needed, then sends that one command. A failed connection sends no command;
+the error is displayed and there is no automatic command retry. Selecting another light
+disconnects the previous one.
+The manual connection form remains available as a fallback. Do not copy passwords into
 chat, logs, or the Git repository.
+
+Create and edit groups under **Moje světla a import**. Each group member must first be
+individually associated and connected successfully. Open the group and choose an action;
+the app automatically opens a separate BLE session per member and sends
+commands concurrently; Bluetooth scheduling, connectivity and device firmware prevent
+guaranteeing perfectly simultaneous reaction or successful delivery. Failed group writes
+can leave only some members changed; check the lights and reconnect. There is no state
+readback, scene support or Siri integration.
+
+On/Off, white brightness, relative white temperature, RGB and colour brightness use the
+classic Telink and Connect.Z packet formats. Sliders and the colour wheel send their
+setting when released. Settings do not automatically power on the
+light and use the ranges described for the Windows control page above. A successful GATT write is not confirmation that a light
+reacted. These settings, cloud import, persistence and concurrent group operation still
+need an iOS build and physical verification on the intended devices.
 
 The GitHub Actions workflow runs fixed protocol-vector tests in an iOS Simulator before
 uploading the IPA. These tests cover login/session-key derivation, both power packet
-variants, and basic input validation; they do not simulate BLE hardware or prove that a
-particular lamp responds.
+variants, setting packet vectors, cloud mapping and input validation; they do not simulate
+BLE hardware, Keychain persistence or prove that a particular lamp responds.
 
 The workflow at `.github/workflows/ios-build.yml` runs on GitHub's `macos-latest` runner
 when code is pushed to `main` or when manually started from the Actions tab. It builds

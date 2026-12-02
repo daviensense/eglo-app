@@ -1,7 +1,12 @@
 import SwiftUI
 
+@MainActor
 struct ContentView: View {
     @StateObject private var bluetooth = BluetoothScanner()
+    @StateObject private var library = LibraryStore()
+    @State private var showLibrary = true
+    @State private var importedLight: ImportedLight?
+    @State private var importedCredentialID: String?
     @State private var selectedDeviceID: UUID?
     @State private var service = AwoxService.mesh
     @State private var macAddress = ""
@@ -9,6 +14,10 @@ struct ContentView: View {
     @State private var meshName = ""
     @State private var meshPassword = ""
     @State private var confirmedTarget = false
+    @State private var whiteBrightness = 100.0
+    @State private var whiteTemperature = 50.0
+    @State private var colorBrightness = 100.0
+    @State private var operationInProgress = false
 
     private var selectedDevice: DiscoveredDevice? {
         bluetooth.devices.first { $0.identifier == selectedDeviceID }
@@ -27,10 +36,14 @@ struct ContentView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         header
+                        libraryButton
                         bluetoothCard
-                        devicesSection
-                        meshControlCard
+                        if pairedLight == nil {
+                            devicesSection
+                            meshControlCard
+                        }
                         powerControls
+                        lightSettings
                         footer
                     }
                     .padding(20)
@@ -39,6 +52,11 @@ struct ContentView: View {
             .navigationBarHidden(true)
         }
         .preferredColorScheme(.dark)
+        .fullScreenCover(isPresented: $showLibrary) {
+            LibraryView(store: library) { light, credential in
+                selectImported(light, credential: credential)
+            }
+        }
     }
 
     private var header: some View {
@@ -52,12 +70,26 @@ struct ContentView: View {
                 .font(.system(size: 30, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
 
-            Text("Experimentální ovládání jednoho mesh světla.")
+            Text("Ovládání mesh světel.")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.65))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 24)
+    }
+
+    private var libraryButton: some View {
+        Button {
+            if bluetooth.isAuthenticated { bluetooth.disconnect() }
+            if bluetooth.isScanning { bluetooth.stopScanning() }
+            showLibrary = true
+        } label: {
+            Label("Moje světla a import", systemImage: "lightbulb.2")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(bluetooth.isBusy || operationInProgress)
     }
 
     private var bluetoothCard: some View {
@@ -80,21 +112,23 @@ struct ContentView: View {
                 Spacer()
             }
 
-            Button {
-                bluetooth.isScanning ? bluetooth.stopScanning() : bluetooth.startScanning()
-            } label: {
-                Label(
-                    bluetooth.isScanning ? "Zastavit hledání" : "Hledat BLE zařízení",
-                    systemImage: bluetooth.isScanning ? "stop.fill" : "dot.radiowaves.left.and.right"
-                )
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .foregroundStyle(.black)
-                .background(Color.cyan, in: RoundedRectangle(cornerRadius: 14))
+            if pairedLight == nil {
+                Button {
+                    bluetooth.isScanning ? bluetooth.stopScanning() : bluetooth.startScanning()
+                } label: {
+                    Label(
+                        bluetooth.isScanning ? "Zastavit hledání" : "Hledat BLE zařízení",
+                        systemImage: bluetooth.isScanning ? "stop.fill" : "dot.radiowaves.left.and.right"
+                    )
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .foregroundStyle(.black)
+                    .background(Color.cyan, in: RoundedRectangle(cornerRadius: 14))
+                }
+                .disabled(!bluetooth.canScan || bluetooth.isBusy || bluetooth.isAuthenticated || operationInProgress)
+                .opacity(bluetooth.canScan && !bluetooth.isBusy && !bluetooth.isAuthenticated && !operationInProgress ? 1 : 0.5)
             }
-            .disabled(!bluetooth.canScan || bluetooth.isBusy || bluetooth.isAuthenticated)
-            .opacity(bluetooth.canScan && !bluetooth.isBusy && !bluetooth.isAuthenticated ? 1 : 0.5)
         }
         .padding(18)
         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 22))
@@ -151,7 +185,7 @@ struct ContentView: View {
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 4)
-                                Text("\(device.rssi) dBm")
+                                Text(device.rssi == 0 ? "uloženo" : "\(device.rssi) dBm")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.55))
                             }
@@ -179,10 +213,13 @@ struct ContentView: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.white)
 
-            Text("Zadej údaje konkrétního světla a mesh sítě. AwoX účet ani jeho heslo sem nepatří.")
+            Text(importedLight == nil
+                 ? "Zadej údaje konkrétního světla a mesh sítě. AwoX účet ani jeho heslo sem nepatří."
+                 : "Vybrané světlo: \(importedLight?.title ?? ""). Mesh údaje jsou načteny z Keychain.")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.65))
 
+            if importedLight == nil {
             Picker("Typ sítě", selection: $service) {
                 ForEach(AwoxService.allCases) { item in
                     Text(item.title).tag(item)
@@ -212,6 +249,14 @@ struct ContentView: View {
                 .padding(13)
                 .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
                 .disabled(bluetooth.isBusy || bluetooth.isAuthenticated)
+            } else {
+                Button("Zadat údaje ručně") {
+                    importedLight = nil
+                    importedCredentialID = nil
+                    confirmedTarget = false
+                }
+                .disabled(bluetooth.isBusy || bluetooth.isAuthenticated)
+            }
 
             Text("iOS nezobrazuje BLE MAC adresu. Vyber světlo v seznamu a údaje MAC/Mesh ID k němu spáruj podle AwoX výpisu. Pro první test nech zapnuté jen cílové světlo.")
                 .font(.footnote)
@@ -255,7 +300,7 @@ struct ContentView: View {
 
     private var powerControls: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Ovládání světla")
+            Text(importedLight?.title ?? "Ovládání světla")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.white)
 
@@ -269,16 +314,72 @@ struct ContentView: View {
     }
 
     private var footer: some View {
-        Text("Prototyp posílá pouze jednotlivé příkazy zapnout/vypnout. Stav se automaticky nečte; úspěšný BLE zápis není potvrzením reakce. Skupiny, scény, AwoX cloud import a Siri zatím nejsou implementované.")
+        Text("Nastavení jsou experimentální. Stav se automaticky nečte; úspěšný BLE zápis není potvrzením reakce. Scény a Siri nejsou implementované.")
             .font(.footnote)
             .foregroundStyle(.white.opacity(0.5))
             .padding(.top, 4)
     }
 
+    private var lightSettings: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Jas a barva")
+                .font(.title3.weight(.semibold))
+            Text("Nejprve světlo zapni. Podpora a rozsah nastavení závisí na světle.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.65))
+            settingSlider("Jas bílé", value: $whiteBrightness, range: 1...100) {
+                .whiteBrightness(Int(whiteBrightness))
+            }
+            settingSlider("Teplota bílé (relativní)", value: $whiteTemperature, range: 0...100) {
+                .whiteTemperature(Int(whiteTemperature))
+            }
+            ColorSpectrum { setting in
+                send(.setting(setting))
+            } onError: { error in
+                bluetooth.showError(error)
+            }
+                .disabled(!canControl)
+            settingSlider("Jas barvy", value: $colorBrightness, range: 10...100) {
+                .colorBrightness(Int(colorBrightness))
+            }
+        }
+        .padding(18)
+        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private func settingSlider(
+        _ title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        setting: @escaping () -> AwoxLightSetting
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(title): \(Int(value.wrappedValue)) %")
+            Slider(value: value, in: range, step: 1, onEditingChanged: { editing in
+                if !editing { send(.setting(setting())) }
+            })
+            .disabled(!canControl)
+        }
+    }
+
     private var canConnect: Bool {
-        selectedDevice != nil && confirmedTarget && !bluetooth.isBusy &&
+        selectedDevice != nil && confirmedTarget && !bluetooth.isBusy && !operationInProgress &&
         !bluetooth.isAuthenticated && !macAddress.isEmpty && !meshID.isEmpty &&
-        !meshName.isEmpty && !meshPassword.isEmpty
+        (importedLight != nil ? library.library.credentials.contains { $0.id == importedCredentialID } :
+            (!meshName.isEmpty && !meshPassword.isEmpty))
+    }
+
+    private var pairedLight: PairedLight? {
+        guard let light = importedLight,
+              let identifier = library.library.peripheralIDs[light.id],
+              let credential = library.library.credentials.first(where: { $0.id == importedCredentialID }),
+              library.library.credentialIDs[light.id] == credential.id else { return nil }
+        return PairedLight(light: light, credential: credential, peripheralID: identifier)
+    }
+
+    private var canControl: Bool {
+        !showLibrary && !operationInProgress && !bluetooth.isBusy &&
+        (bluetooth.isAuthenticated || pairedLight != nil)
     }
 
     private func field(_ title: String, text: Binding<String>, hint: String) -> some View {
@@ -295,7 +396,7 @@ struct ContentView: View {
 
     private func powerButton(_ title: String, icon: String, isOn: Bool) -> some View {
         Button {
-            perform { try await bluetooth.setPower(isOn) }
+            send(.power(isOn))
         } label: {
             Label(title, systemImage: icon)
                 .font(.headline)
@@ -304,15 +405,21 @@ struct ContentView: View {
                 .foregroundStyle(isOn ? .black : .white)
                 .background(isOn ? Color.cyan : Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
         }
-        .disabled(!bluetooth.isAuthenticated || bluetooth.isBusy)
-        .opacity(bluetooth.isAuthenticated && !bluetooth.isBusy ? 1 : 0.45)
+        .disabled(!canControl)
+        .opacity(canControl ? 1 : 0.45)
     }
 
     private func connect() {
         guard let device = selectedDevice else { return }
-        let password = meshPassword
+        let credential = library.library.credentials.first { $0.id == importedCredentialID }
+        let light = importedLight
+        if let light, library.library.peripheralIDs.contains(where: { $0.key != light.id && $0.value == device.id }) {
+            bluetooth.showError(LibraryError.invalidResponse("Toto BLE zařízení je již přiřazené jinému světlu."))
+            return
+        }
+        let password = credential?.password ?? meshPassword
         meshPassword = ""
-        let name = meshName
+        let name = credential?.name ?? meshName
         meshName = ""
         perform {
             try await bluetooth.connectAndAuthenticate(
@@ -323,16 +430,118 @@ struct ContentView: View {
                 meshName: name,
                 meshPassword: password
             )
+            if let light, let credential {
+                try library.associate(light.id, peripheralID: device.id, credentialID: credential.id)
+            }
+        }
+    }
+
+    private func selectImported(_ light: ImportedLight, credential: ImportedCredential) {
+        importedLight = light
+        importedCredentialID = credential.id
+        service = credential.service
+        macAddress = light.mac
+        meshID = String(light.meshID)
+        meshName = ""
+        meshPassword = ""
+        confirmedTarget = false
+        selectedDeviceID = nil
+        if let identifier = library.library.peripheralIDs[light.id], bluetooth.restoreDevice(identifier) {
+            selectedDeviceID = identifier
+            confirmedTarget = true
         }
     }
 
     private func perform(_ action: @escaping () async throws -> Void) {
+        guard !operationInProgress else { return }
+        operationInProgress = true
         Task {
+            defer { operationInProgress = false }
             do {
                 try await action()
             } catch {
                 bluetooth.showError(error)
             }
         }
+    }
+
+    private func send(_ command: LightCommand) {
+        guard canControl else {
+            bluetooth.showError(LibraryError.invalidResponse("Světlo není připravené k ovládání."))
+            return
+        }
+        let pairing = pairedLight
+        perform {
+            try await LightCommandRunner.send(command, using: bluetooth, pairing: pairing)
+        }
+    }
+
+}
+
+@MainActor
+struct ColorSpectrum: View {
+    let onSetting: (AwoxLightSetting) -> Void
+    let onError: (Error) -> Void
+    @State private var hue = 0.0
+    @State private var saturation = 1.0
+
+    init(onSetting: @escaping (AwoxLightSetting) -> Void, onError: @escaping (Error) -> Void) {
+        self.onSetting = onSetting
+        self.onError = onError
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text("Barva")
+            GeometryReader { geometry in
+                let size = min(geometry.size.width, geometry.size.height)
+                ZStack {
+                    Circle()
+                        .stroke(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue,
+                                                        Color(red: 1, green: 0, blue: 1), .red],
+                                                center: .center), lineWidth: 32)
+                        .frame(width: max(0, size - 40), height: max(0, size - 40))
+                    Circle()
+                        .fill(Color(hue: hue, saturation: saturation, brightness: 1))
+                        .frame(width: 56, height: 56)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { updateHue($0.location, size: geometry.size) }
+                    .onEnded { value in
+                        updateHue(value.location, size: geometry.size)
+                        applyColor()
+                    })
+                .accessibilityLabel("Odstín")
+                .accessibilityValue("\(Int(hue * 360)) stupňů")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: hue = (hue + 1.0 / 36).truncatingRemainder(dividingBy: 1)
+                    case .decrement: hue = (hue + 35.0 / 36).truncatingRemainder(dividingBy: 1)
+                    @unknown default: return
+                    }
+                    applyColor()
+                }
+            }
+            .frame(height: 220)
+            Text("Sytost: \(Int(saturation * 100)) %")
+            Slider(value: $saturation, in: 0...1, step: 0.01, onEditingChanged: { editing in
+                if !editing { applyColor() }
+            })
+        }
+    }
+
+    private func updateHue(_ point: CGPoint, size: CGSize) {
+        let x = Double(point.x - size.width / 2)
+        let y = Double(point.y - size.height / 2)
+        guard x != 0 || y != 0 else { return }
+        let angle = atan2(y, x)
+        hue = (angle < 0 ? angle + 2 * .pi : angle) / (2 * .pi)
+    }
+
+    private func applyColor() {
+        do { onSetting(try AwoxMeshProtocol.color(hue: hue, saturation: saturation)) }
+        catch { onError(error) }
     }
 }

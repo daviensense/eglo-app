@@ -42,6 +42,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             test
 
+      - name: Verify launch screen configuration
+        run: |
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/EGLO.app"
+          /usr/libexec/PlistBuddy -c 'Print :UILaunchScreen' "$APP_PATH/Info.plist" > /dev/null
+
       - name: Package unsigned IPA
         run: |
           APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/EGLO.app"

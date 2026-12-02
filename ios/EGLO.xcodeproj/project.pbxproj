@@ -12,6 +12,9 @@
 		A10000000000000000000004 /* AwoxMeshProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* AwoxMeshProtocol.swift */; };
 		A10000000000000000000005 /* AwoxMeshProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* AwoxMeshProtocolTests.swift */; };
 		A10000000000000000000006 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* XCTest.framework */; };
+		A10000000000000000000007 /* AwoxLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* AwoxLibrary.swift */; };
+		A10000000000000000000008 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* LibraryView.swift */; };
+		A10000000000000000000009 /* GroupControlView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* GroupControlView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -21,6 +24,9 @@
 		B10000000000000000000004 /* AwoxMeshProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AwoxMeshProtocol.swift; sourceTree = "<group>"; };
 		B10000000000000000000005 /* AwoxMeshProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AwoxMeshProtocolTests.swift; sourceTree = "<group>"; };
 		B10000000000000000000006 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = "Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework"; sourceTree = DEVELOPER_DIR; };
+		B10000000000000000000007 /* AwoxLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AwoxLibrary.swift; sourceTree = "<group>"; };
+		B10000000000000000000008 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		B10000000000000000000009 /* GroupControlView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupControlView.swift; sourceTree = "<group>"; };
 		C10000000000000000000001 /* EGLO.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EGLO.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C10000000000000000000002 /* EGLOTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EGLOTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -47,6 +53,9 @@
 				B10000000000000000000002 /* ContentView.swift */,
 				B10000000000000000000003 /* BluetoothScanner.swift */,
 				B10000000000000000000004 /* AwoxMeshProtocol.swift */,
+				B10000000000000000000007 /* AwoxLibrary.swift */,
+				B10000000000000000000008 /* LibraryView.swift */,
+				B10000000000000000000009 /* GroupControlView.swift */,
 			);
 			path = EGLO;
 			sourceTree = "<group>";
@@ -161,6 +170,9 @@
 				A10000000000000000000002 /* ContentView.swift in Sources */,
 				A10000000000000000000003 /* BluetoothScanner.swift in Sources */,
 				A10000000000000000000004 /* AwoxMeshProtocol.swift in Sources */,
+				A10000000000000000000007 /* AwoxLibrary.swift in Sources */,
+				A10000000000000000000008 /* LibraryView.swift in Sources */,
+				A10000000000000000000009 /* GroupControlView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -200,6 +212,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = EGLO;
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Bluetooth se používá k vyhledání blízkých EGLO/AwoX světel.";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				PRODUCT_BUNDLE_IDENTIFIER = cz.eglo.lights;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -215,6 +228,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = EGLO;
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Bluetooth se používá k vyhledání blízkých EGLO/AwoX světel.";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				PRODUCT_BUNDLE_IDENTIFIER = cz.eglo.lights;
 				PRODUCT_NAME = "$(TARGET_NAME)";
