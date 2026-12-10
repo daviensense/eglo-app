@@ -32,9 +32,6 @@ private final class GroupController: ObservableObject {
         ready = lightIDs.contains { sessions.scanner(for: $0)?.isAuthenticated == true }
     }
 
-    func showError(_ error: Error) {
-        status = "Chyba: \(error.localizedDescription)"
-    }
 }
 
 @MainActor
@@ -46,6 +43,7 @@ struct GroupControlView: View {
     @StateObject private var controller: GroupController
     @State private var showEditor = false
     @State private var actionInProgress = false
+    @State private var error: String?
 
     init(store: LibraryStore, sessions: LightSessionManager, group: LightGroup) {
         self.store = store
@@ -62,15 +60,13 @@ struct GroupControlView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text(controller.status).font(.footnote)
-                    Text("Připojení probíhá automaticky pro dostupná světla. Nedostupné členy skupiny neblokují příkazy ostatním. Stav jednotlivých Telink světel je experimentálně dostupný v jejich detailech.")
+                    Text(currentGroup.lightIDs.contains { sessions.scanner(for: $0)?.isAuthenticated == true }
+                         ? "Připojeno" : "Nepřipojeno")
                         .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Ovládání") {
                     PowerControls(name: currentGroup.name) { send(.power($0)) }
                 }
                 .disabled(controller.busy || actionInProgress)
-                LightSettingsControls(send: send, onError: controller.showError)
+                LightSettingsControls(send: send, onError: { error = $0.localizedDescription })
                     .disabled(controller.busy || actionInProgress)
             }
             .navigationTitle(currentGroup.name)
@@ -83,6 +79,9 @@ struct GroupControlView: View {
             }
             .fullScreenCover(isPresented: $showEditor) { GroupEditor(store: store, initialGroup: currentGroup) }
             .task { await controller.connect(group: currentGroup, library: store.library) }
+            .alert("Chyba", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
         }
     }
 
@@ -94,6 +93,9 @@ struct GroupControlView: View {
         Task {
             defer { actionInProgress = false }
             await controller.perform(command, group: group, library: library)
+            if !controller.status.hasPrefix("Příkaz odeslán") || controller.status.contains("není dostupných") {
+                error = controller.status
+            }
         }
     }
 

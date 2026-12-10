@@ -8,6 +8,8 @@ struct LibraryView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showImport = false
     @State private var selectedLight: ImportedLight?
+    @State private var chosenCredential: ImportedCredential?
+    @State private var lightAwaitingCredential: ImportedLight?
     @State private var selectedGroup: LightGroup?
     @State private var editingGroup: LightGroup?
     @State private var error: String?
@@ -34,9 +36,9 @@ struct LibraryView: View {
                         let isPaired = isAssociated(light)
                         Button { if !isPaired { choose(light) } } label: {
                             HStack {
-                                Image(systemName: isPaired ? "lightbulb.fill" : "lightbulb")
+                                Image(systemName: "lightbulb.fill").foregroundStyle(.teal)
                                 VStack(alignment: .leading) {
-                                    Text(light.title)
+                                    Text(light.title).foregroundStyle(.primary)
                                     Text(light.type.isEmpty ? "Neznámý typ" : light.type)
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
@@ -63,8 +65,8 @@ struct LibraryView: View {
                     ForEach(store.library.groups) { group in
                         Button { selectedGroup = group } label: {
                             HStack {
-                                Image(systemName: "square.stack.3d.up")
-                                Text(group.name)
+                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.teal)
+                                Text(group.name).foregroundStyle(.primary)
                                 Spacer()
                                 Text("\(group.lightIDs.count)").foregroundStyle(.secondary)
                             }
@@ -85,11 +87,18 @@ struct LibraryView: View {
             .navigationTitle("Moje světla")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Zavřít") { dismiss() } } }
             .fullScreenCover(isPresented: $showImport) { CloudImportView(store: store) }
-            .fullScreenCover(item: $selectedLight) { light in
-                CredentialChoiceView(light: light, credentials: store.library.credentials) { credential in
-                    selectedLight = nil
+            .fullScreenCover(item: $selectedLight, onDismiss: {
+                if let credential = chosenCredential, let light = lightAwaitingCredential {
+                    chosenCredential = nil
+                    lightAwaitingCredential = nil
                     selectLight(light, credential)
                     dismiss()
+                }
+            }) { light in
+                CredentialChoiceView(light: light, credentials: store.library.credentials) { credential in
+                    lightAwaitingCredential = light
+                    chosenCredential = credential
+                    selectedLight = nil
                 }
             }
             .fullScreenCover(item: $editingGroup) { group in GroupEditor(store: store, initialGroup: group) }

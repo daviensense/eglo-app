@@ -162,8 +162,10 @@ on the iPhone, including rotation and larger accessibility text.
 
 iOS does not expose a peripheral's MAC, and BLE names need not be unique. The imported list
 marks paired lights. Selecting an unpaired light opens Bluetooth pairing; the scan list is
-limited to advertised AwoX service devices or recognizable EGLO/AwoX/Bulb/Telink names,
-and excludes BLE identifiers already assigned to other lights. Confirm the intended
+started automatically and includes nearby BLE devices even when their names or advertised
+services do not identify them as AwoX; identifiers already assigned to other lights are
+excluded. The list can therefore include unrelated devices. If nothing is found, the screen
+shows a message and Bluetooth status. Confirm the intended
 physical light before pairing; leave only that light powered on for the first mapping and
 do not reset it. After successful authentication the app remembers the iOS peripheral
 identifier. Swipe a paired light to remove an incorrect association and pair it again.
@@ -176,8 +178,8 @@ is in the background, so immediate reconnection cannot be guaranteed there.
 Experimental Telink status readback reads characteristic `1911` after authentication and
 commands. The response is decrypted and its checksum verified; the last read power state
 is reflected by the power icons and the light's controls use the read brightness,
-temperature and colour. Known on-state mode codes select the matching tab; an off,
-transition or unrecognized mode does not select one. A read failure or disconnection makes
+temperature and colour. The white tab opens by default even if readback indicates another
+mode; selecting a tab does not send a command. A read failure or disconnection makes
 the power state unknown; no successful write is treated as confirmation. Values are
 snapshots, not continuously monitored, and controls retain their last values if readback is
 unavailable. The app does not write to `1911` or subscribe to notifications.
@@ -193,13 +195,15 @@ simultaneous reaction or successful delivery. Check the lights after a group act
 is no aggregate group state, scene support or Siri integration.
 
 On/Off, brightness, relative white temperature and RGB use the classic Telink and Connect.Z
-packet formats. The single brightness slider is enabled after choosing **Bílé** or
-**Barevné**; this selects which Telink brightness command is sent, not the physical
-light mode itself. Select the tab matching the light's current mode, then use the
-temperature gradient or colour control to change it. For groups, the selected brightness
+packet formats. The single brightness slider uses the selected **Bílé** or **Barevné**
+tab. Selecting a tab alone sends nothing. Telink uses the corresponding brightness
+command as before. For Connect.Z, changing white brightness first sends the selected white
+temperature to switch from colour, then sends brightness; if the temperature is unknown,
+the midpoint (50%) is used. For groups, the selected brightness
 mode applies to all members. The slider supports white brightness from 1–100% and colour
 brightness from 10–100%; readback below those limits is shown, but setting such a value
-is rejected. Connect.Z uses the same brightness command for both modes.
+is rejected. Connect.Z uses the same brightness command for both modes after that
+white-mode adjustment.
 The colour wheel displays the read RGB colour and selects a fully saturated colour when
 changed. Sliders and the colour wheel send their setting when released.
 Settings do not automatically power on the

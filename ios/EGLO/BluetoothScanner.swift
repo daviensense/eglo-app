@@ -20,26 +20,12 @@ struct PairedLight {
 enum LightCommand {
     case power(Bool)
     case setting(AwoxLightSetting)
+    case whiteBrightness(Int, temperature: Int)
 }
 
 enum AwoXBLEPairingFilter {
-    static let serviceUUID = "00010203-0405-0607-0809-0A0B0C0D1910"
-
-    static func accepts(
-        identifier: UUID,
-        name: String,
-        advertisedServiceUUIDs: [String],
-        pairedPeripheralIDs: Set<UUID>
-    ) -> Bool {
-        guard !pairedPeripheralIDs.contains(identifier) else { return false }
-        if advertisedServiceUUIDs.contains(where: {
-            $0.caseInsensitiveCompare(serviceUUID) == .orderedSame
-        }) {
-            return true
-        }
-        let normalizedName = name.uppercased()
-        return normalizedName.contains("EGLO") || normalizedName.contains("AWOX") ||
-            normalizedName.contains("BULB") || normalizedName.contains("TELINK")
+    static func accepts(identifier: UUID, pairedPeripheralIDs: Set<UUID>) -> Bool {
+        !pairedPeripheralIDs.contains(identifier)
     }
 }
 
@@ -68,6 +54,15 @@ enum LightCommandRunner {
         switch command {
         case .power(let isOn): try await session.setPower(isOn)
         case .setting(let setting): try await session.setLight(setting)
+        case .whiteBrightness(let value, let temperature):
+            guard let pairing else { throw BluetoothError.notAuthenticated }
+            guard (1...100).contains(value), (0...100).contains(temperature) else {
+                throw LibraryError.invalidResponse("Neplatný jas nebo teplota bílé.")
+            }
+            if pairing.credential.service == .zigbee {
+                try await session.setLight(.whiteTemperature(temperature))
+            }
+            try await session.setLight(.whiteBrightness(value))
         }
     }
 
@@ -676,11 +671,8 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             }
             return
         }
-        let advertisedServices = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
         guard AwoXBLEPairingFilter.accepts(
             identifier: peripheral.identifier,
-            name: name,
-            advertisedServiceUUIDs: advertisedServices.map(\.uuidString),
             pairedPeripheralIDs: excludedPeripheralIDs
         ) else { return }
         let device = DiscoveredDevice(

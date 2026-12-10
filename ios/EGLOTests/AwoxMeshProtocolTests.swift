@@ -286,7 +286,7 @@ final class AwoxMeshProtocolTests: XCTestCase {
         let session = FakeLightCommandSession()
         try await LightCommandRunner.send(.power(true), using: session, pairing: testPairing())
         try await LightCommandRunner.send(.setting(.whiteTemperature(50)), using: session, pairing: testPairing())
-        XCTAssertEqual(session.events, ["connect", "on", "setting"])
+        XCTAssertEqual(session.events, ["connect", "on", "temperature:50"])
     }
 
     @MainActor
@@ -325,41 +325,55 @@ final class AwoxMeshProtocolTests: XCTestCase {
         XCTAssertEqual(unavailable.events, ["connect"])
     }
 
-    func testBLEPairingFilterAcceptsAwoXDevicesButExcludesPairedIdentifiers() {
+    func testBLEPairingFilterKeepsUnknownDevicesButExcludesPairedIdentifiers() {
         let pairedID = UUID()
         let discoveredID = UUID()
-        let service = AwoXBLEPairingFilter.serviceUUID
-
-        XCTAssertTrue(AwoXBLEPairingFilter.accepts(
-            identifier: discoveredID,
-            name: "Unknown",
-            advertisedServiceUUIDs: [service.lowercased()],
-            pairedPeripheralIDs: [pairedID]
-        ))
-        XCTAssertTrue(AwoXBLEPairingFilter.accepts(
-            identifier: discoveredID,
-            name: "Bulb 3",
-            advertisedServiceUUIDs: [],
-            pairedPeripheralIDs: [pairedID]
-        ))
-        XCTAssertFalse(AwoXBLEPairingFilter.accepts(
-            identifier: discoveredID,
-            name: "Headphones",
-            advertisedServiceUUIDs: [],
-            pairedPeripheralIDs: [pairedID]
-        ))
-        XCTAssertFalse(AwoXBLEPairingFilter.accepts(
-            identifier: pairedID,
-            name: "EGLO Lamp",
-            advertisedServiceUUIDs: [service],
-            pairedPeripheralIDs: [pairedID]
-        ))
+        XCTAssertTrue(AwoXBLEPairingFilter.accepts(identifier: discoveredID, pairedPeripheralIDs: [pairedID]))
+        XCTAssertFalse(AwoXBLEPairingFilter.accepts(identifier: pairedID, pairedPeripheralIDs: [pairedID]))
     }
 
-    private func testPairing() -> PairedLight {
+    @MainActor
+    func testWhiteBrightnessSwitchesConnectZToWhiteButLeavesTelinkUnchanged() async throws {
+        let zigbee = FakeLightCommandSession()
+        try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
+                                          using: zigbee, pairing: testPairing(service: .zigbee))
+        XCTAssertEqual(zigbee.events, ["connect", "temperature:42", "white:65"])
+
+        let telink = FakeLightCommandSession()
+        try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
+                                          using: telink, pairing: testPairing())
+        XCTAssertEqual(telink.events, ["connect", "white:65"])
+    }
+
+    @MainActor
+    func testWhiteBrightnessStopsIfTemperatureFails() async {
+        let session = FakeLightCommandSession()
+        session.failSetting = true
+        do {
+            try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
+                                              using: session, pairing: testPairing(service: .zigbee))
+            XCTFail("Temperature failure must be propagated")
+        } catch {
+            XCTAssertEqual(session.events, ["connect", "temperature:42"])
+        }
+    }
+
+    @MainActor
+    func testInvalidWhiteBrightnessDoesNotSendTemperature() async {
+        let session = FakeLightCommandSession()
+        do {
+            try await LightCommandRunner.send(.whiteBrightness(0, temperature: 42),
+                                              using: session, pairing: testPairing(service: .zigbee))
+            XCTFail("Invalid brightness must be rejected")
+        } catch {
+            XCTAssertEqual(session.events, ["connect"])
+        }
+    }
+
+    private func testPairing(service: AwoxService = .mesh) -> PairedLight {
         PairedLight(
             light: ImportedLight(name: "Light", mac: "11:22:33:44:55:66", meshID: 1, type: "a.tlmesh.b"),
-            credential: ImportedCredential(service: .mesh, name: "network", password: "secret"),
+            credential: ImportedCredential(service: service, name: "network", password: "secret"),
             peripheralID: UUID()
         )
     }
@@ -376,6 +390,7 @@ final class AwoxMeshProtocolTests: XCTestCase {
     private final class FakeLightCommandSession: LightCommandSession {
         var isAuthenticated = false
         var failConnection = false
+        var failSetting = false
         var events: [String] = []
 
         func ensureConnected(_ pairing: PairedLight) async throws {
@@ -386,7 +401,14 @@ final class AwoxMeshProtocolTests: XCTestCase {
         }
 
         func setPower(_ isOn: Bool) async throws { events.append(isOn ? "on" : "off") }
-        func setLight(_ setting: AwoxLightSetting) async throws { events.append("setting") }
+        func setLight(_ setting: AwoxLightSetting) async throws {
+            switch setting {
+            case .whiteTemperature(let value): events.append("temperature:\(value)")
+            case .whiteBrightness(let value): events.append("white:\(value)")
+            default: events.append("setting")
+            }
+            if failSetting { throw Failure.connection }
+        }
 
         private enum Failure: Error { case connection }
     }

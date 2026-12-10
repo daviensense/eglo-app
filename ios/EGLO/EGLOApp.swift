@@ -5,6 +5,7 @@ struct EGLOApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .preferredColorScheme(.light)
         }
     }
 }
@@ -14,9 +15,8 @@ struct ContentView: View {
     @StateObject private var library = LibraryStore()
     @StateObject private var sessions = LightSessionManager()
     @State private var showLibrary = false
-    @State private var showPairing = false
-    @State private var pairingLight: ImportedLight?
-    @State private var pairingCredential: ImportedCredential?
+    @State private var pendingPairing: PairingSelection?
+    @State private var pairing: PairingSelection?
     @State private var message: String?
 
     private var pairedLights: [ImportedLight] {
@@ -87,16 +87,13 @@ struct ContentView: View {
             .onAppear { sessions.synchronize(with: library.library) }
             .fullScreenCover(isPresented: $showLibrary, onDismiss: libraryDismissed) {
                 LibraryView(store: library, sessions: sessions) { light, credential in
-                    pairingLight = light
-                    pairingCredential = credential
+                    pendingPairing = PairingSelection(light: light, credential: credential)
                 }
             }
-            .fullScreenCover(isPresented: $showPairing, onDismiss: {
+            .fullScreenCover(item: $pairing, onDismiss: {
                 sessions.synchronize(with: library.library)
-            }) {
-                if let light = pairingLight, let credential = pairingCredential {
-                    PairingView(store: library, light: light, credential: credential)
-                }
+            }) { selection in
+                PairingView(store: library, light: selection.light, credential: selection.credential)
             }
             .alert("Bluetooth", isPresented: Binding(
                 get: { message != nil },
@@ -137,7 +134,7 @@ struct ContentView: View {
                     Image(systemName: "lightbulb.fill")
                         .font(.title2)
                         .foregroundStyle(.teal)
-                    Text(light.title).font(.headline).lineLimit(1)
+                    Text(light.title).font(.headline).foregroundStyle(.primary).lineLimit(1)
                     Text(lightStateLabel(light))
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -166,7 +163,7 @@ struct ContentView: View {
                     Image(systemName: "square.stack.3d.up.fill")
                         .font(.title2)
                         .foregroundStyle(.teal)
-                    Text(group.name).font(.headline).lineLimit(1)
+                    Text(group.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
                     Text("\(group.lightIDs.count) světel")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -190,12 +187,15 @@ struct ContentView: View {
 
     private func libraryDismissed() {
         sessions.synchronize(with: library.library)
-        guard pairingLight != nil, pairingCredential != nil else { return }
-        Task { @MainActor in
-            await Task.yield()
-            showPairing = true
-        }
+        pairing = pendingPairing
+        pendingPairing = nil
     }
+}
+
+private struct PairingSelection: Identifiable {
+    let id = UUID()
+    let light: ImportedLight
+    let credential: ImportedCredential
 }
 
 @MainActor
@@ -203,32 +203,33 @@ private struct LightControlView: View {
     @ObservedObject var store: LibraryStore
     @ObservedObject var sessions: LightSessionManager
     let light: ImportedLight
-    @State private var message = "Připojuji spárované světlo…"
+    @State private var error: String?
 
     var body: some View {
         Form {
             Section {
-                Text(message).font(.footnote).foregroundStyle(.secondary)
+                Text(sessions.scanner(for: light.id)?.isAuthenticated == true ? "Připojeno" : "Nepřipojeno")
+                    .font(.footnote).foregroundStyle(.secondary)
                 PowerControls(name: light.title, currentState: sessions.lightReadings[light.id]?.isOn) {
                     send(.power($0))
                 }
             }
             LightSettingsControls(reading: sessions.lightReadings[light.id],
-                                  send: send, onError: { message = $0.localizedDescription })
+                                  send: send, onError: { error = $0.localizedDescription })
         }
         .navigationTitle(light.title)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            message = sessions.lightStatuses[light.id] ?? sessions.scanner(for: light.id)?.status ?? "Připojuji světlo…"
-        }
-        .onChange(of: sessions.status) { _ in
-            message = sessions.lightStatuses[light.id] ?? sessions.status
+        .alert("Chyba", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK", role: .cancel) { error = nil }
+        } message: {
+            Text(error ?? "")
         }
     }
 
     private func send(_ command: LightCommand) {
         Task {
-            message = await sessions.send(command, to: [light.id], library: store.library)
+            let result = await sessions.send(command, to: [light.id], library: store.library)
+            if !result.hasPrefix("Příkaz odeslán") { error = result }
         }
     }
 }
