@@ -203,16 +203,19 @@ packet formats. The single brightness slider uses the selected **Bílé** or **B
 tab. Selecting a tab alone sends nothing. Telink uses the corresponding brightness
 command as before. For Connect.Z, changing white brightness sends brightness first alongside
 the other group members, then sends the selected white temperature when a white-mode switch
-is needed; if the temperature is unknown, the midpoint (50%) is used. A new slider gesture
-reasserts white mode even if it was previously selected. For groups, the selected brightness
+is needed; if the temperature is unknown, the midpoint (50%) is used. The first white
+adjustment and selecting the white tab reassert white mode; subsequent brightness gestures
+avoid repeating the temperature command while the session's last commanded mode is white.
+Connect.Z does not provide readback, so changes from another controller may not be detected;
+tap **Bílé** before adjusting brightness to reassert white in that case. For groups, the selected brightness
 mode applies to all members. The slider supports white brightness from 1–100% and colour
 brightness from 10–100%; readback below those limits is shown, but setting such a value
 is rejected. Connect.Z uses the same brightness command for both modes after that
 white-mode adjustment.
 The colour wheel displays the read RGB colour and selects a fully saturated colour when
-changed. Brightness changes are sent while dragging, with pending values coalesced to the
-latest position and the existing minimum 340 ms per-light write interval preserved.
-The temperature slider and colour wheel send their setting when released.
+changed. Brightness, white temperature and colour settings are sent when their controls
+are released, not while dragging. The existing minimum 340 ms per-light write interval
+is preserved.
 Settings do not automatically power on the
 light. A successful GATT write is not confirmation that a light
 reacted. These settings, cloud import, persistence and concurrent group operation still

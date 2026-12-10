@@ -94,7 +94,7 @@ struct LibraryView: View {
             .background(EGLOTheme.background)
             .navigationTitle("Moje světla")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(EGLOTheme.background, for: .navigationBar)
+            .toolbarBackground(.white, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .tint(EGLOTheme.accent)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Zavřít") { dismiss() } } }
@@ -168,7 +168,11 @@ private struct CredentialChoiceView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(EGLOTheme.background)
             .navigationTitle(light.title)
+            .toolbarBackground(.white, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Zrušit") { dismiss() } } }
         }
     }
@@ -203,7 +207,11 @@ private struct CloudImportView: View {
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
             }
+            .scrollContentBackground(.hidden)
+            .background(EGLOTheme.background)
             .navigationTitle("Import AwoX")
+            .toolbarBackground(.white, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Zrušit") { dismiss() }.disabled(importing)
@@ -261,7 +269,11 @@ struct GroupEditor: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
+            .scrollContentBackground(.hidden)
+            .background(EGLOTheme.background)
             .navigationTitle("Skupina")
+            .toolbarBackground(.white, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Zrušit") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

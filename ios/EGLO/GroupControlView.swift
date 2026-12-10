@@ -49,7 +49,7 @@ struct GroupControlView: View {
             .background(EGLOTheme.background)
             .navigationTitle(currentGroup.name)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(EGLOTheme.background, for: .navigationBar)
+            .toolbarBackground(.white, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Zavřít") { dismiss() } }

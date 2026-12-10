@@ -477,7 +477,11 @@ struct PairingView: View {
 }
 
 enum EGLOTheme {
-    static let background = Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255)
+    static let background = LinearGradient(
+        colors: [.white, Color(red: 228 / 255, green: 214 / 255, blue: 195 / 255)],
+        startPoint: .top,
+        endPoint: .bottom
+    )
     static let accent = Color(red: 0 / 255, green: 143 / 255, blue: 141 / 255)
 }
 
@@ -541,8 +545,7 @@ struct LightSettingsControls: View {
     @State private var whiteTemperature = 50.0
     @State private var temperatureIsKnown = false
     @State private var isEditing = false
-    @State private var isEditingBrightness = false
-    @State private var lastBrightnessSent: Int?
+    @State private var needsWhiteSelection = true
 
     init(reading: TelinkLightState? = nil, send: @escaping (LightCommand) -> Void,
          onError: @escaping (Error) -> Void) {
@@ -573,11 +576,7 @@ struct LightSettingsControls: View {
                         Text(brightnessIsKnown ? "Jas: \(Int(brightness)) %" : "Jas: neznámý")
                         Slider(value: $brightness, in: min(minimumBrightness, brightness)...100, step: 1) { editing in
                             isEditing = editing
-                            isEditingBrightness = editing
-                            if editing {
-                                brightnessIsKnown = true
-                                lastBrightnessSent = nil
-                            }
+                            if editing { brightnessIsKnown = true }
                             if !editing {
                                 guard brightness >= minimumBrightness else {
                                     onError(LibraryError.invalidResponse("Jas pro tento režim musí být alespoň \(Int(minimumBrightness)) %."))
@@ -585,9 +584,6 @@ struct LightSettingsControls: View {
                                 }
                                 sendBrightness()
                             }
-                        }
-                        .onChange(of: brightness) { _ in
-                            if isEditingBrightness && brightness >= minimumBrightness { sendBrightness() }
                         }
                     }
                 }
@@ -631,11 +627,10 @@ struct LightSettingsControls: View {
 
     private func sendBrightness() {
         let value = Int(brightness)
-        guard lastBrightnessSent != value else { return }
-        let first = lastBrightnessSent == nil
-        lastBrightnessSent = value
         if mode == .white {
-            send(.whiteBrightness(value, temperature: Int(whiteTemperature), ensureWhite: first))
+            let ensureWhite = needsWhiteSelection
+            needsWhiteSelection = false
+            send(.whiteBrightness(value, temperature: Int(whiteTemperature), ensureWhite: ensureWhite))
         } else {
             send(.setting(mode.brightnessSetting(value)))
         }
@@ -661,6 +656,7 @@ struct LightSettingsControls: View {
         Button {
             let modeChanged = self.mode != mode
             self.mode = mode
+            if mode == .white { needsWhiteSelection = true }
             if let reading {
                 if let value = reading.brightness(for: mode) {
                     brightness = Double(value)

@@ -38,11 +38,16 @@ enum LightCommand {
     }
 }
 
+enum LightCommandTiming {
+    static let minimumWriteInterval: TimeInterval = 0.34
+}
+
 @MainActor
 final class LightCommandQueue: ObservableObject {
     private typealias Entry = (command: LightCommand, action: @MainActor (LightCommand) async -> Void)
     private var pending: [Entry] = []
     private var running = false
+    private var nextBrightnessTime: TimeInterval = 0
 
     func submit(_ command: LightCommand, action: @escaping @MainActor (LightCommand) async -> Void) {
         if command.isBrightness, let last = pending.last, last.command.isBrightness {
@@ -54,8 +59,21 @@ final class LightCommandQueue: ObservableObject {
         running = true
         Task {
             while !pending.isEmpty {
+                if pending[0].command.isBrightness {
+                    // Keep pending slider values replaceable until the next safe write.
+                    let delay = nextBrightnessTime - ProcessInfo.processInfo.systemUptime
+                    if delay > 0 {
+                        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                continuation.resume()
+                            }
+                        }
+                        continue
+                    }
+                }
                 let entry = pending.removeFirst()
                 await entry.action(entry.command)
+                nextBrightnessTime = ProcessInfo.processInfo.systemUptime + LightCommandTiming.minimumWriteInterval
             }
             running = false
         }
@@ -546,8 +564,8 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         do {
             if let lastCommandTime {
                 let elapsed = Date().timeIntervalSince(lastCommandTime)
-                if elapsed < 0.34 {
-                    try await Task.sleep(nanoseconds: UInt64((0.34 - elapsed) * 1_000_000_000))
+                if elapsed < LightCommandTiming.minimumWriteInterval {
+                    try await Task.sleep(nanoseconds: UInt64((LightCommandTiming.minimumWriteInterval - elapsed) * 1_000_000_000))
                 }
             }
             guard isAuthenticated, peripheral.state == .connected else {

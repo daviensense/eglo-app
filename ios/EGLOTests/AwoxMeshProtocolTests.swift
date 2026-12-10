@@ -485,6 +485,40 @@ final class AwoxMeshProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testBrightnessQueueKeepsLatestValueUntilSafeWrite() async throws {
+        for color in [false, true] {
+            let queue = LightCommandQueue()
+            let started = expectation(description: "first brightness sent")
+            let finished = expectation(description: "latest brightness sent")
+            var received: [Int] = []
+            var sentAt: [TimeInterval] = []
+            let action: @MainActor (LightCommand) async -> Void = { command in
+                switch command {
+                case .whiteBrightness(let value, _, _), .setting(.colorBrightness(let value)):
+                    received.append(value)
+                    sentAt.append(ProcessInfo.processInfo.systemUptime)
+                default: XCTFail("Unexpected command")
+                }
+                if received.count == 1 { started.fulfill() }
+                if received.count == 2 { finished.fulfill() }
+            }
+            func brightness(_ value: Int) -> LightCommand {
+                color ? .setting(.colorBrightness(value)) : .whiteBrightness(value, temperature: 50)
+            }
+            queue.submit(brightness(10), action: action)
+            await fulfillment(of: [started], timeout: 1)
+            queue.submit(brightness(20), action: action)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            queue.submit(brightness(80), action: action)
+            await fulfillment(of: [finished], timeout: 2)
+            XCTAssertEqual(received, [10, 80])
+            if sentAt.count >= 2 {
+                XCTAssertGreaterThanOrEqual(sentAt[1] - sentAt[0], 0.335)
+            }
+        }
+    }
+
+    @MainActor
     func testInvalidWhiteBrightnessDoesNotSendTemperature() async {
         let session = FakeLightCommandSession()
         do {

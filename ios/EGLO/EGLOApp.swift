@@ -229,7 +229,7 @@ private struct LightControlView: View {
         .background(EGLOTheme.background)
         .navigationTitle(light.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(EGLOTheme.background, for: .navigationBar)
+        .toolbarBackground(.white, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .alert("Chyba", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
