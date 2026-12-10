@@ -32,7 +32,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("EGLO").font(.caption.weight(.bold)).tracking(3).foregroundStyle(.teal)
+                            Text("EGLO").font(.caption.weight(.bold)).tracking(3).foregroundStyle(EGLOTheme.accent)
                             Text("Domov").font(.largeTitle.weight(.light))
                         }
                         Spacer()
@@ -40,7 +40,7 @@ struct ContentView: View {
                             Image(systemName: "plus")
                                 .font(.title3.weight(.semibold))
                                 .frame(width: 44, height: 44)
-                                .background(.regularMaterial, in: Circle())
+                                .background(.white, in: Circle())
                         }
                         .accessibilityLabel("Importovat nebo spravovat světla")
                     }
@@ -71,18 +71,24 @@ struct ContentView: View {
                         }
                     }
 
-                    if !sessions.status.isEmpty {
+                    if let message {
+                        Text(message)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else if !sessions.status.isEmpty {
                         Text(sessions.status)
-                            .font(.footnote)
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                     Text("Stav Telink se čte experimentálně. Connect.Z zatím čtení stavu nepodporuje.")
-                        .font(.footnote)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
-                .padding()
+                .padding(20)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .scrollIndicators(.hidden)
+            .background(EGLOTheme.background)
+            .navigationTitle("Domov")
             .toolbar(.hidden, for: .navigationBar)
             .onAppear { sessions.synchronize(with: library.library) }
             .fullScreenCover(isPresented: $showLibrary, onDismiss: libraryDismissed) {
@@ -95,16 +101,8 @@ struct ContentView: View {
             }) { selection in
                 PairingView(store: library, light: selection.light, credential: selection.credential)
             }
-            .alert("Bluetooth", isPresented: Binding(
-                get: { message != nil },
-                set: { if !$0 { message = nil } }
-            )) {
-                Button("OK", role: .cancel) { message = nil }
-            } message: {
-                Text(message ?? "")
-            }
         }
-        .tint(.teal)
+        .tint(EGLOTheme.accent)
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -122,7 +120,7 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
-        .background(.background, in: RoundedRectangle(cornerRadius: 18))
+        .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func lightTile(_ light: ImportedLight) -> some View {
@@ -133,7 +131,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Image(systemName: "lightbulb.fill")
                         .font(.title2)
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(EGLOTheme.accent)
                     Text(light.title).font(.headline).foregroundStyle(.primary).lineLimit(1)
                     Text(lightStateLabel(light))
                         .font(.caption).foregroundStyle(.secondary)
@@ -146,7 +144,7 @@ struct ContentView: View {
             }
         }
         .padding(14)
-        .background(.background, in: RoundedRectangle(cornerRadius: 18))
+        .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func lightStateLabel(_ light: ImportedLight) -> String {
@@ -162,7 +160,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Image(systemName: "square.stack.3d.up.fill")
                         .font(.title2)
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(EGLOTheme.accent)
                     Text(group.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
                     Text("\(group.lightIDs.count) světel")
                         .font(.caption).foregroundStyle(.secondary)
@@ -171,17 +169,19 @@ struct ContentView: View {
                 .contentShape(Rectangle())
             }
             PowerControls(name: group.name) { on in
-                sendPower(on, to: group.lightIDs)
+                sendPower(on, to: group.lightIDs, allowReconnect: false)
             }
             .disabled(group.lightIDs.isEmpty)
         }
         .padding(14)
-        .background(.background, in: RoundedRectangle(cornerRadius: 18))
+        .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private func sendPower(_ on: Bool, to lightIDs: [String]) {
+    private func sendPower(_ on: Bool, to lightIDs: [String], allowReconnect: Bool = true) {
         Task {
-            message = await sessions.send(.power(on), to: lightIDs, library: library.library)
+            let result = await sessions.send(.power(on), to: lightIDs, library: library.library,
+                                             allowReconnect: allowReconnect)
+            message = !result.hasPrefix("Příkaz odeslán") || result.contains("není dostupných") ? result : nil
         }
     }
 
@@ -204,21 +204,33 @@ private struct LightControlView: View {
     @ObservedObject var sessions: LightSessionManager
     let light: ImportedLight
     @State private var error: String?
+    @StateObject private var commandQueue = LightCommandQueue()
 
     var body: some View {
-        Form {
-            Section {
-                Text(sessions.scanner(for: light.id)?.isAuthenticated == true ? "Připojeno" : "Nepřipojeno")
-                    .font(.footnote).foregroundStyle(.secondary)
-                PowerControls(name: light.title, currentState: sessions.lightReadings[light.id]?.isOn) {
-                    send(.power($0))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 26) {
+                EGLOCard {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(sessions.scanner(for: light.id)?.isAuthenticated == true ? "Připojeno" : "Nepřipojeno")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        PowerControls(name: light.title, currentState: sessions.lightReadings[light.id]?.isOn) {
+                            send(.power($0))
+                        }
+                    }
                 }
+                LightSettingsControls(reading: sessions.lightReadings[light.id],
+                                      send: send, onError: { error = $0.localizedDescription })
             }
-            LightSettingsControls(reading: sessions.lightReadings[light.id],
-                                  send: send, onError: { error = $0.localizedDescription })
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 24)
         }
+        .scrollIndicators(.hidden)
+        .background(EGLOTheme.background)
         .navigationTitle(light.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(EGLOTheme.background, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .alert("Chyba", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
         } message: {
@@ -227,7 +239,7 @@ private struct LightControlView: View {
     }
 
     private func send(_ command: LightCommand) {
-        Task {
+        commandQueue.submit(command) { command in
             let result = await sessions.send(command, to: [light.id], library: store.library)
             if !result.hasPrefix("Příkaz odeslán") { error = result }
         }

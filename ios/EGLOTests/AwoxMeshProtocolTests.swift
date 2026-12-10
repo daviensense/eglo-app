@@ -325,6 +325,36 @@ final class AwoxMeshProtocolTests: XCTestCase {
         XCTAssertEqual(unavailable.events, ["connect"])
     }
 
+    @MainActor
+    func testGroupSettingsSkipOfflineLightsAndIncludeThemAfterReconnect() async {
+        let first = FakeLightCommandSession()
+        let second = FakeLightCommandSession()
+        let offline = FakeLightCommandSession()
+        first.isAuthenticated = true
+        second.isAuthenticated = true
+        let targets: [(name: String, pairing: PairedLight, session: LightCommandSession)] = [
+            ("First", testPairing(), first),
+            ("Second", testPairing(service: .zigbee), second),
+            ("Offline", testPairing(), offline)
+        ]
+
+        for command in [LightCommand.whiteBrightness(65, temperature: 42),
+                        .setting(.whiteTemperature(30)), .setting(.rgb(255, 0, 0))] {
+            let outcomes = await LightCommandRunner.sendToAll(command, targets: targets, allowReconnect: false)
+            XCTAssertEqual(outcomes.filter { $0.error == nil }.count, 2)
+            XCTAssertNotNil(outcomes.first(where: { $0.lightName == "Offline" })?.error)
+        }
+        XCTAssertEqual(first.events, ["white:65", "temperature:30", "setting"])
+        XCTAssertEqual(second.events, ["white:65", "temperature:42", "temperature:30", "setting"])
+        XCTAssertTrue(offline.events.isEmpty)
+
+        offline.isAuthenticated = true
+        let outcomes = await LightCommandRunner.sendToAll(.setting(.colorBrightness(50)),
+                                                           targets: targets, allowReconnect: false)
+        XCTAssertTrue(outcomes.allSatisfy { $0.error == nil })
+        XCTAssertEqual(offline.events, ["setting"])
+    }
+
     func testBLEPairingFilterKeepsUnknownDevicesButExcludesPairedIdentifiers() {
         let pairedID = UUID()
         let discoveredID = UUID()
@@ -337,7 +367,21 @@ final class AwoxMeshProtocolTests: XCTestCase {
         let zigbee = FakeLightCommandSession()
         try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
                                           using: zigbee, pairing: testPairing(service: .zigbee))
-        XCTAssertEqual(zigbee.events, ["connect", "temperature:42", "white:65"])
+        XCTAssertEqual(zigbee.events, ["connect", "white:65", "temperature:42"])
+
+        try await LightCommandRunner.send(.whiteBrightness(70, temperature: 42, ensureWhite: false),
+                                          using: zigbee, pairing: testPairing(service: .zigbee))
+        XCTAssertEqual(zigbee.events, ["connect", "white:65", "temperature:42", "white:70"])
+
+        try await LightCommandRunner.send(.whiteBrightness(72, temperature: 42, ensureWhite: true),
+                                          using: zigbee, pairing: testPairing(service: .zigbee))
+        XCTAssertEqual(Array(zigbee.events.suffix(2)), ["white:72", "temperature:42"])
+
+        try await LightCommandRunner.send(.setting(.rgb(255, 0, 0)),
+                                          using: zigbee, pairing: testPairing(service: .zigbee))
+        try await LightCommandRunner.send(.whiteBrightness(75, temperature: 42, ensureWhite: false),
+                                          using: zigbee, pairing: testPairing(service: .zigbee))
+        XCTAssertEqual(Array(zigbee.events.suffix(3)), ["setting", "white:75", "temperature:42"])
 
         let telink = FakeLightCommandSession()
         try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
@@ -346,7 +390,45 @@ final class AwoxMeshProtocolTests: XCTestCase {
     }
 
     @MainActor
-    func testWhiteBrightnessStopsIfTemperatureFails() async {
+    func testGroupBrightnessReachesBothProtocolsBeforeConnectZTemperatureCompletes() async {
+        let telink = FakeLightCommandSession()
+        let zigbee = FakeLightCommandSession()
+        telink.isAuthenticated = true
+        zigbee.isAuthenticated = true
+        let brightnessSent = expectation(description: "Telink brightness")
+        let temperatureStarted = expectation(description: "Connect.Z temperature started")
+        var releaseTemperature: CheckedContinuation<Void, Never>?
+        telink.onSetting = { setting in
+            if case .whiteBrightness = setting { brightnessSent.fulfill() }
+        }
+        zigbee.onSetting = { setting in
+            if case .whiteTemperature = setting {
+                await withCheckedContinuation { continuation in
+                    releaseTemperature = continuation
+                    temperatureStarted.fulfill()
+                }
+            }
+        }
+        let task = Task {
+            await LightCommandRunner.sendToAll(.whiteBrightness(65, temperature: 42), targets: [
+                (name: "Telink", pairing: testPairing(), session: telink),
+                (name: "Connect.Z", pairing: testPairing(service: .zigbee), session: zigbee)
+            ], allowReconnect: false)
+        }
+        await fulfillment(of: [brightnessSent, temperatureStarted], timeout: 1)
+        XCTAssertEqual(telink.events, ["white:65"])
+        XCTAssertEqual(zigbee.events, ["white:65", "temperature:42"])
+        guard let releaseTemperature else {
+            task.cancel()
+            return XCTFail("Connect.Z temperature did not start")
+        }
+        releaseTemperature.resume()
+        let outcomes = await task.value
+        XCTAssertTrue(outcomes.allSatisfy { $0.error == nil })
+    }
+
+    @MainActor
+    func testWhiteBrightnessStopsIfBrightnessFails() async {
         let session = FakeLightCommandSession()
         session.failSetting = true
         do {
@@ -354,8 +436,52 @@ final class AwoxMeshProtocolTests: XCTestCase {
                                               using: session, pairing: testPairing(service: .zigbee))
             XCTFail("Temperature failure must be propagated")
         } catch {
-            XCTAssertEqual(session.events, ["connect", "temperature:42"])
+            XCTAssertEqual(session.events, ["connect", "white:65"])
         }
+    }
+
+    @MainActor
+    func testWhiteBrightnessReportsTemperatureFailure() async {
+        let session = FakeLightCommandSession()
+        session.failTemperature = true
+        do {
+            try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
+                                              using: session, pairing: testPairing(service: .zigbee))
+            XCTFail("Temperature failure must be propagated")
+        } catch {
+            XCTAssertEqual(session.events, ["connect", "white:65", "temperature:42"])
+            XCTAssertNil(session.commandedColorMode)
+        }
+    }
+
+    @MainActor
+    func testBrightnessQueueCoalescesLatestValueWithoutDroppingWhiteSwitch() async {
+        let queue = LightCommandQueue()
+        let started = expectation(description: "first command started")
+        let finished = expectation(description: "remaining commands sent")
+        var received: [String] = []
+        let action: @MainActor (LightCommand) async -> Void = { command in
+            switch command {
+            case .whiteBrightness(let value, _, let ensureWhite):
+                received.append("\(value):\(ensureWhite)")
+            case .power: received.append("power")
+            default: XCTFail("Unexpected command")
+            }
+            if received.count == 1 {
+                started.fulfill()
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            } else if received.count == 4 {
+                finished.fulfill()
+            }
+        }
+        queue.submit(.whiteBrightness(10, temperature: 50, ensureWhite: true), action: action)
+        await fulfillment(of: [started], timeout: 1)
+        queue.submit(.whiteBrightness(20, temperature: 50, ensureWhite: true), action: action)
+        queue.submit(.whiteBrightness(80, temperature: 50, ensureWhite: false), action: action)
+        queue.submit(.power(false), action: action)
+        queue.submit(.whiteBrightness(90, temperature: 50, ensureWhite: false), action: action)
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(received, ["10:true", "80:true", "power", "90:false"])
     }
 
     @MainActor
@@ -389,12 +515,16 @@ final class AwoxMeshProtocolTests: XCTestCase {
     @MainActor
     private final class FakeLightCommandSession: LightCommandSession {
         var isAuthenticated = false
+        var commandedColorMode: LightColorMode?
         var failConnection = false
         var failSetting = false
+        var failTemperature = false
+        var onSetting: (@MainActor (AwoxLightSetting) async -> Void)?
         var events: [String] = []
 
-        func ensureConnected(_ pairing: PairedLight) async throws {
+        func ensureConnected(_ pairing: PairedLight, allowReconnect: Bool) async throws {
             guard !isAuthenticated else { return }
+            guard allowReconnect else { throw Failure.connection }
             events.append("connect")
             if failConnection { throw Failure.connection }
             isAuthenticated = true
@@ -407,7 +537,14 @@ final class AwoxMeshProtocolTests: XCTestCase {
             case .whiteBrightness(let value): events.append("white:\(value)")
             default: events.append("setting")
             }
+            await onSetting?(setting)
             if failSetting { throw Failure.connection }
+            if case .whiteTemperature = setting, failTemperature { throw Failure.connection }
+            switch setting {
+            case .whiteTemperature: commandedColorMode = .white
+            case .rgb: commandedColorMode = .color
+            default: break
+            }
         }
 
         private enum Failure: Error { case connection }

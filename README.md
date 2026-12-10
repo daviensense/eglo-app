@@ -157,6 +157,9 @@ library intact. Refresh removes group members no longer present in the returned 
 The app declares a launch screen so iOS uses the device's native screen size rather than
 the legacy compatibility viewport. The library, import and pairing screens use full-screen
 presentations, while controls still respect the notch and home-indicator safe areas.
+The Home, light and group controls, and library use a light grey background, white cards
+and a shared teal accent. Their layouts adapt to screen size and accessibility text settings;
+the example colours and values in design previews do not represent actual light state.
 The build workflow checks the generated launch-screen entry. Verify the resulting build
 on the iPhone, including rotation and larger accessibility text.
 
@@ -188,8 +191,9 @@ readback is not supported: some models lack the standard notification descriptor
 for their status responses.
 
 Create and edit groups under **Importovat světla**. Groups appear in their own Home section.
-Group commands are sent concurrently only to members that can be connected; an unavailable
-or unpaired member does not prevent commands reaching the other members. The app reports
+Group commands are sent concurrently to currently connected members without waiting for
+unavailable or unpaired members. Reconnection continues independently, and newly reconnected
+members receive subsequent commands; missed commands are not replayed. The app reports
 partial failures, but Bluetooth scheduling and device firmware prevent guaranteeing
 simultaneous reaction or successful delivery. Check the lights after a group action. There
 is no aggregate group state, scene support or Siri integration.
@@ -197,15 +201,18 @@ is no aggregate group state, scene support or Siri integration.
 On/Off, brightness, relative white temperature and RGB use the classic Telink and Connect.Z
 packet formats. The single brightness slider uses the selected **Bílé** or **Barevné**
 tab. Selecting a tab alone sends nothing. Telink uses the corresponding brightness
-command as before. For Connect.Z, changing white brightness first sends the selected white
-temperature to switch from colour, then sends brightness; if the temperature is unknown,
-the midpoint (50%) is used. For groups, the selected brightness
+command as before. For Connect.Z, changing white brightness sends brightness first alongside
+the other group members, then sends the selected white temperature when a white-mode switch
+is needed; if the temperature is unknown, the midpoint (50%) is used. A new slider gesture
+reasserts white mode even if it was previously selected. For groups, the selected brightness
 mode applies to all members. The slider supports white brightness from 1–100% and colour
 brightness from 10–100%; readback below those limits is shown, but setting such a value
 is rejected. Connect.Z uses the same brightness command for both modes after that
 white-mode adjustment.
 The colour wheel displays the read RGB colour and selects a fully saturated colour when
-changed. Sliders and the colour wheel send their setting when released.
+changed. Brightness changes are sent while dragging, with pending values coalesced to the
+latest position and the existing minimum 340 ms per-light write interval preserved.
+The temperature slider and colour wheel send their setting when released.
 Settings do not automatically power on the
 light. A successful GATT write is not confirmation that a light
 reacted. These settings, cloud import, persistence and concurrent group operation still

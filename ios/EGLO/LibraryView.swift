@@ -24,9 +24,11 @@ struct LibraryView: View {
                     Button(store.library.lights.isEmpty ? "Importovat z AwoX cloudu" : "Aktualizovat z AwoX cloudu") {
                         showImport = true
                     }
+                } footer: {
                     Text("Heslo účtu se neukládá. Mesh údaje a seznam světel zůstávají v Keychain tohoto iPhonu.")
-                        .font(.footnote)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .textCase(nil)
                 }
                 Section("Světla") {
                     if store.library.lights.isEmpty {
@@ -36,7 +38,7 @@ struct LibraryView: View {
                         let isPaired = isAssociated(light)
                         Button { if !isPaired { choose(light) } } label: {
                             HStack {
-                                Image(systemName: "lightbulb.fill").foregroundStyle(.teal)
+                                Image(systemName: "lightbulb.fill").foregroundStyle(EGLOTheme.accent)
                                 VStack(alignment: .leading) {
                                     Text(light.title).foregroundStyle(.primary)
                                     Text(light.type.isEmpty ? "Neznámý typ" : light.type)
@@ -44,8 +46,11 @@ struct LibraryView: View {
                                 }
                                 Spacer()
                                 if isPaired {
-                                    Label("Spárováno", systemImage: "checkmark.circle.fill")
-                                        .font(.caption).foregroundStyle(.green)
+                                    HStack(spacing: 4) {
+                                        Circle().fill(.green).frame(width: 6, height: 6)
+                                        Text("Spárováno")
+                                    }
+                                    .font(.caption2).foregroundStyle(.green)
                                 } else {
                                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                                 }
@@ -65,7 +70,7 @@ struct LibraryView: View {
                     ForEach(store.library.groups) { group in
                         Button { selectedGroup = group } label: {
                             HStack {
-                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.teal)
+                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(EGLOTheme.accent)
                                 Text(group.name).foregroundStyle(.primary)
                                 Spacer()
                                 Text("\(group.lightIDs.count)").foregroundStyle(.secondary)
@@ -84,7 +89,14 @@ struct LibraryView: View {
                     .disabled(store.library.lights.isEmpty)
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(EGLOTheme.background)
             .navigationTitle("Moje světla")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(EGLOTheme.background, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .tint(EGLOTheme.accent)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Zavřít") { dismiss() } } }
             .fullScreenCover(isPresented: $showImport) { CloudImportView(store: store) }
             .fullScreenCover(item: $selectedLight, onDismiss: {

@@ -28,7 +28,7 @@ struct PairingView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+                EGLOTheme.background.ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         header
@@ -60,7 +60,7 @@ struct PairingView: View {
                 Text("EGLO")
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .tracking(3)
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(EGLOTheme.accent)
 
                 Text("Spárovat světlo")
                     .font(.system(size: 30, weight: .semibold, design: .rounded))
@@ -74,7 +74,7 @@ struct PairingView: View {
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
                     .font(.headline)
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(EGLOTheme.accent)
                     .padding(10)
                     .background(.white, in: Circle())
             }
@@ -89,9 +89,9 @@ struct PairingView: View {
             HStack(spacing: 12) {
                 Image(systemName: bluetooth.iconName)
                     .font(.title2)
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(EGLOTheme.accent)
                     .frame(width: 42, height: 42)
-                    .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 13))
+                    .background(EGLOTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 13))
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Bluetooth")
@@ -116,7 +116,7 @@ struct PairingView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
                     .foregroundStyle(.white)
-                    .background(Color.teal, in: RoundedRectangle(cornerRadius: 14))
+                    .background(EGLOTheme.accent, in: RoundedRectangle(cornerRadius: 14))
                 }
                 .disabled(!bluetooth.canScan || bluetooth.isBusy || bluetooth.isAuthenticated || operationInProgress)
                 .opacity(bluetooth.canScan && !bluetooth.isBusy && !bluetooth.isAuthenticated && !operationInProgress ? 1 : 0.5)
@@ -139,7 +139,7 @@ struct PairingView: View {
                 Spacer()
                 Text("\(bluetooth.devices.count)")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(EGLOTheme.accent)
             }
 
             Text("Zobrazují se i jiná BLE zařízení. Ověř, že vybíráš správné světlo.")
@@ -168,9 +168,9 @@ struct PairingView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "dot.radiowaves.left.and.right")
-                                    .foregroundStyle(.teal)
+                                    .foregroundStyle(EGLOTheme.accent)
                                     .frame(width: 38, height: 38)
-                                    .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                    .background(EGLOTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
 
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(device.name)
@@ -188,12 +188,12 @@ struct PairingView: View {
                             }
                             .padding(12)
                             .background(
-                                selectedDeviceID == device.id ? Color.teal.opacity(0.12) : Color.white,
+                                selectedDeviceID == device.id ? EGLOTheme.accent.opacity(0.12) : Color.white,
                                 in: RoundedRectangle(cornerRadius: 16)
                             )
                             .overlay {
                                 RoundedRectangle(cornerRadius: 16)
-                                    .stroke(selectedDeviceID == device.id ? Color.teal.opacity(0.7) : .clear, lineWidth: 1)
+                                    .stroke(selectedDeviceID == device.id ? EGLOTheme.accent.opacity(0.7) : .clear, lineWidth: 1)
                             }
                         }
                         .buttonStyle(.plain)
@@ -261,7 +261,7 @@ struct PairingView: View {
 
             Toggle("Potvrzuji, že vybrané BLE zařízení odpovídá zadané MAC a Mesh ID.", isOn: $confirmedTarget)
                 .font(.footnote)
-                .tint(.teal)
+                .tint(EGLOTheme.accent)
                 .disabled(bluetooth.isBusy || bluetooth.isAuthenticated)
 
             if bluetooth.isAuthenticated {
@@ -285,7 +285,7 @@ struct PairingView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
                     .foregroundStyle(.white)
-                    .background(Color.teal, in: RoundedRectangle(cornerRadius: 14))
+                    .background(EGLOTheme.accent, in: RoundedRectangle(cornerRadius: 14))
                 }
                 .disabled(!canConnect)
                 .opacity(canConnect ? 1 : 0.5)
@@ -476,6 +476,28 @@ struct PairingView: View {
 
 }
 
+enum EGLOTheme {
+    static let background = Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255)
+    static let accent = Color(red: 0 / 255, green: 143 / 255, blue: 141 / 255)
+}
+
+struct EGLOCard<Content: View>: View {
+    private let inset: CGFloat
+    private let content: Content
+
+    init(inset: CGFloat = 16, @ViewBuilder content: () -> Content) {
+        self.inset = inset
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(inset)
+            .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
 @MainActor
 struct PowerControls: View {
     let name: String
@@ -496,9 +518,9 @@ struct PowerControls: View {
         } label: {
             Image(systemName: isOn ? "poweron" : "poweroff")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(isSelected ? Color.white : (isOn ? Color.teal : Color.secondary))
+                .foregroundStyle(isSelected ? Color.white : (isOn ? EGLOTheme.accent : Color.secondary))
                 .frame(width: 32, height: 32)
-                .background(isSelected ? Color.teal : Color.secondary.opacity(0.14), in: Circle())
+                .background(isSelected ? EGLOTheme.accent : Color.secondary.opacity(0.14), in: Circle())
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
@@ -519,6 +541,8 @@ struct LightSettingsControls: View {
     @State private var whiteTemperature = 50.0
     @State private var temperatureIsKnown = false
     @State private var isEditing = false
+    @State private var isEditingBrightness = false
+    @State private var lastBrightnessSent: Int?
 
     init(reading: TelinkLightState? = nil, send: @escaping (LightCommand) -> Void,
          onError: @escaping (Error) -> Void) {
@@ -528,51 +552,67 @@ struct LightSettingsControls: View {
     }
 
     var body: some View {
-        Group {
-            Section {
-                HStack(spacing: 8) {
-                    modeButton("Bílé", mode: .white)
-                    modeButton("Barevné", mode: .color)
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 8) {
+                EGLOCard(inset: 10) {
+                    HStack(spacing: 8) {
+                        modeButton("Bílé", mode: .white)
+                        modeButton("Barevné", mode: .color)
+                    }
                 }
-            } footer: {
                 Text("Výběr karty sám o sobě světlo nezmění.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
             }
 
-            Section("Jas") {
-                VStack(alignment: .leading) {
-                    Text(brightnessIsKnown ? "Jas: \(Int(brightness)) %" : "Jas: neznámý")
-                    Slider(value: $brightness, in: min(minimumBrightness, brightness)...100, step: 1) { editing in
-                        isEditing = editing
-                        if editing { brightnessIsKnown = true }
-                        if !editing {
-                            guard brightness >= minimumBrightness else {
-                                onError(LibraryError.invalidResponse("Jas pro tento režim musí být alespoň \(Int(minimumBrightness)) %."))
-                                return
+            VStack(alignment: .leading, spacing: 8) {
+                sectionLabel("Jas")
+                EGLOCard {
+                    VStack(alignment: .leading) {
+                        Text(brightnessIsKnown ? "Jas: \(Int(brightness)) %" : "Jas: neznámý")
+                        Slider(value: $brightness, in: min(minimumBrightness, brightness)...100, step: 1) { editing in
+                            isEditing = editing
+                            isEditingBrightness = editing
+                            if editing {
+                                brightnessIsKnown = true
+                                lastBrightnessSent = nil
                             }
-                            if mode == .white {
-                                send(.whiteBrightness(Int(brightness), temperature: Int(whiteTemperature)))
-                            } else {
-                                send(.setting(mode.brightnessSetting(Int(brightness))))
+                            if !editing {
+                                guard brightness >= minimumBrightness else {
+                                    onError(LibraryError.invalidResponse("Jas pro tento režim musí být alespoň \(Int(minimumBrightness)) %."))
+                                    return
+                                }
+                                sendBrightness()
                             }
+                        }
+                        .onChange(of: brightness) { _ in
+                            if isEditingBrightness && brightness >= minimumBrightness { sendBrightness() }
                         }
                     }
                 }
             }
 
             if mode == .white {
-                Section("Bílé světlo") {
-                    WhiteTemperatureControl(value: $whiteTemperature, isKnown: temperatureIsKnown,
-                                            onEditingChanged: { editing in
-                        isEditing = editing
-                        if editing { temperatureIsKnown = true }
-                    }) {
-                        send(.setting(.whiteTemperature(Int(whiteTemperature))))
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionLabel("Bílé světlo")
+                    EGLOCard {
+                        WhiteTemperatureControl(value: $whiteTemperature, isKnown: temperatureIsKnown,
+                                                onEditingChanged: { editing in
+                            isEditing = editing
+                            if editing { temperatureIsKnown = true }
+                        }) {
+                            send(.setting(.whiteTemperature(Int(whiteTemperature))))
+                        }
                     }
                 }
             } else if mode == .color {
-                Section("Barevné světlo") {
-                    ColorSpectrum(reading: reading, onEditingChanged: { isEditing = $0 },
-                                  onSetting: { send(.setting($0)) }, onError: onError)
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionLabel("Barevné světlo")
+                    EGLOCard {
+                        ColorSpectrum(reading: reading, onEditingChanged: { isEditing = $0 },
+                                      onSetting: { send(.setting($0)) }, onError: onError)
+                    }
                 }
             }
         }
@@ -581,6 +621,25 @@ struct LightSettingsControls: View {
     }
 
     private var minimumBrightness: Double { mode == .white ? 1 : 10 }
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+    }
+
+    private func sendBrightness() {
+        let value = Int(brightness)
+        guard lastBrightnessSent != value else { return }
+        let first = lastBrightnessSent == nil
+        lastBrightnessSent = value
+        if mode == .white {
+            send(.whiteBrightness(value, temperature: Int(whiteTemperature), ensureWhite: first))
+        } else {
+            send(.setting(mode.brightnessSetting(value)))
+        }
+    }
 
     private func applyReading(_ reading: TelinkLightState?) {
         guard let reading, !isEditing else { return }
@@ -617,8 +676,8 @@ struct LightSettingsControls: View {
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
-                .foregroundStyle(self.mode == mode ? Color.white : Color.accentColor)
-                .background(self.mode == mode ? Color.accentColor : Color.accentColor.opacity(0.1),
+                .foregroundStyle(self.mode == mode ? Color.white : EGLOTheme.accent)
+                .background(self.mode == mode ? EGLOTheme.accent : EGLOTheme.accent.opacity(0.1),
                             in: RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
@@ -649,7 +708,7 @@ private struct WhiteTemperatureControl: View {
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(LinearGradient(
-                            colors: [Color(red: 0.75, green: 0.88, blue: 1),
+                            colors: [Color(red: 0.81, green: 0.90, blue: 1),
                                      .white,
                                      Color(red: 1, green: 0.72, blue: 0.36)],
                             startPoint: .leading,
@@ -696,10 +755,10 @@ private struct WhiteTemperatureControl: View {
             }
             .frame(height: 44)
             Text("Odstín je orientační; skutečný rozsah závisí na světle.")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.caption2).foregroundStyle(.secondary)
             if !isKnown {
                 Text("U Connect.Z se při změně jasu použije střední teplota, dokud ji nenastavíš.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
     }
@@ -733,7 +792,7 @@ struct ColorSpectrum: View {
         VStack(alignment: .leading) {
             Text("Barva")
             GeometryReader { geometry in
-                let size = min(geometry.size.width, geometry.size.height)
+                let size = min(200, min(geometry.size.width, geometry.size.height))
                 ZStack {
                     Circle()
                         .stroke(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue,

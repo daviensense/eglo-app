@@ -20,7 +20,46 @@ struct PairedLight {
 enum LightCommand {
     case power(Bool)
     case setting(AwoxLightSetting)
-    case whiteBrightness(Int, temperature: Int)
+    case whiteBrightness(Int, temperature: Int, ensureWhite: Bool = true)
+
+    var isBrightness: Bool {
+        switch self {
+        case .whiteBrightness, .setting(.whiteBrightness), .setting(.colorBrightness): return true
+        default: return false
+        }
+    }
+
+    func coalescingBrightness(with newer: LightCommand) -> LightCommand {
+        if case .whiteBrightness(_, _, let previousEnsureWhite) = self,
+           case .whiteBrightness(let value, let temperature, let ensureWhite) = newer {
+            return .whiteBrightness(value, temperature: temperature, ensureWhite: previousEnsureWhite || ensureWhite)
+        }
+        return newer
+    }
+}
+
+@MainActor
+final class LightCommandQueue: ObservableObject {
+    private typealias Entry = (command: LightCommand, action: @MainActor (LightCommand) async -> Void)
+    private var pending: [Entry] = []
+    private var running = false
+
+    func submit(_ command: LightCommand, action: @escaping @MainActor (LightCommand) async -> Void) {
+        if command.isBrightness, let last = pending.last, last.command.isBrightness {
+            pending[pending.count - 1] = (last.command.coalescingBrightness(with: command), action)
+        } else {
+            pending.append((command, action))
+        }
+        guard !running else { return }
+        running = true
+        Task {
+            while !pending.isEmpty {
+                let entry = pending.removeFirst()
+                await entry.action(entry.command)
+            }
+            running = false
+        }
+    }
 }
 
 enum AwoXBLEPairingFilter {
@@ -37,16 +76,20 @@ struct LightCommandOutcome {
 @MainActor
 protocol LightCommandSession: AnyObject {
     var isAuthenticated: Bool { get }
-    func ensureConnected(_ pairing: PairedLight) async throws
+    var commandedColorMode: LightColorMode? { get }
+    func ensureConnected(_ pairing: PairedLight, allowReconnect: Bool) async throws
     func setPower(_ isOn: Bool) async throws
     func setLight(_ setting: AwoxLightSetting) async throws
 }
 
 @MainActor
 enum LightCommandRunner {
-    static func send(_ command: LightCommand, using session: LightCommandSession, pairing: PairedLight?) async throws {
+    static func send(
+        _ command: LightCommand, using session: LightCommandSession, pairing: PairedLight?,
+        allowReconnect: Bool = true
+    ) async throws {
         if let pairing {
-            try await session.ensureConnected(pairing)
+            try await session.ensureConnected(pairing, allowReconnect: allowReconnect)
         } else if !session.isAuthenticated {
             throw BluetoothError.notAuthenticated
         }
@@ -54,27 +97,29 @@ enum LightCommandRunner {
         switch command {
         case .power(let isOn): try await session.setPower(isOn)
         case .setting(let setting): try await session.setLight(setting)
-        case .whiteBrightness(let value, let temperature):
+        case .whiteBrightness(let value, let temperature, let ensureWhite):
             guard let pairing else { throw BluetoothError.notAuthenticated }
             guard (1...100).contains(value), (0...100).contains(temperature) else {
                 throw LibraryError.invalidResponse("Neplatný jas nebo teplota bílé.")
             }
-            if pairing.credential.service == .zigbee {
+            try await session.setLight(.whiteBrightness(value))
+            if pairing.credential.service == .zigbee && (ensureWhite || session.commandedColorMode != .white) {
                 try await session.setLight(.whiteTemperature(temperature))
             }
-            try await session.setLight(.whiteBrightness(value))
         }
     }
 
     static func sendToAll(
         _ command: LightCommand,
-        targets: [(name: String, pairing: PairedLight, session: LightCommandSession)]
+        targets: [(name: String, pairing: PairedLight, session: LightCommandSession)],
+        allowReconnect: Bool = true
     ) async -> [LightCommandOutcome] {
         await withTaskGroup(of: LightCommandOutcome.self) { tasks in
             for target in targets {
                 tasks.addTask { @MainActor in
                     do {
-                        try await send(command, using: target.session, pairing: target.pairing)
+                        try await send(command, using: target.session, pairing: target.pairing,
+                                       allowReconnect: allowReconnect)
                         return LightCommandOutcome(lightName: target.name, error: nil)
                     } catch {
                         return LightCommandOutcome(lightName: target.name, error: error.localizedDescription)
@@ -145,46 +190,10 @@ final class LightSessionManager: ObservableObject {
         scanners[lightID]
     }
 
-    func connect(_ lightIDs: [String], library: LightLibrary) async -> String {
-        let entries: [(String, PairedLight, BluetoothScanner)] = lightIDs.compactMap { lightID in
-            guard let light = library.lights.first(where: { $0.id == lightID }),
-                  let peripheralID = library.peripheralIDs[lightID],
-                  let credentialID = library.credentialIDs[lightID],
-                  let credential = library.credentials.first(where: { $0.id == credentialID }),
-                  let scanner = scanners[lightID] else { return nil }
-            return (light.title, PairedLight(light: light, credential: credential, peripheralID: peripheralID), scanner)
-        }
-        let missingCount = max(0, Set(lightIDs).count - entries.count)
-        let results = await withTaskGroup(of: (String, String?).self) { tasks in
-            for (name, pairing, scanner) in entries {
-                tasks.addTask { @MainActor in
-                    do {
-                        try await scanner.ensureConnected(pairing)
-                        return (name, nil)
-                    } catch {
-                        return (name, error.localizedDescription)
-                    }
-                }
-            }
-            var completed: [(String, String?)] = []
-            for await result in tasks { completed.append(result) }
-            return completed
-        }
-        let connected = results.filter { $0.1 == nil }.count
-        let failures = results.compactMap { name, error in error.map { "\(name): \($0)" } }
-        let unavailable = missingCount + failures.count
-        if unavailable == 0 {
-            status = "Připojeno \(connected) světel."
-        } else if connected > 0 {
-            status = "Připojeno \(connected) světel; \(unavailable) dalších není dostupných."
-        } else {
-            status = "Není připojeno žádné světlo." +
-                (failures.isEmpty ? "" : " \(failures.joined(separator: "; ")).")
-        }
-        return status
-    }
-
-    func send(_ command: LightCommand, to lightIDs: [String], library: LightLibrary) async -> String {
+    func send(
+        _ command: LightCommand, to lightIDs: [String], library: LightLibrary,
+        allowReconnect: Bool = true
+    ) async -> String {
         let uniqueIDs = Array(Set(lightIDs))
         let entries: [(String, PairedLight, BluetoothScanner)] = uniqueIDs.compactMap { lightID in
             guard let light = library.lights.first(where: { $0.id == lightID }),
@@ -202,7 +211,7 @@ final class LightSessionManager: ObservableObject {
 
         let results = await LightCommandRunner.sendToAll(command, targets: entries.map {
             (name: $0.0, pairing: $0.1, session: $0.2)
-        })
+        }, allowReconnect: allowReconnect)
         let succeeded = results.filter { $0.error == nil }.count
         let failures = results.compactMap { outcome in
             outcome.error.map { "\(outcome.lightName): \($0)" }
@@ -231,6 +240,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     @Published private(set) var isBusy = false
     @Published private(set) var isAuthenticated = false
     @Published private(set) var lightState: TelinkLightState?
+    private(set) var commandedColorMode: LightColorMode?
 
     private let awoxService = CBUUID(string: "00010203-0405-0607-0809-0a0b0c0d1910")
     private let authUUID = CBUUID(string: "00010203-0405-0607-0809-0a0b0c0d1914")
@@ -309,7 +319,15 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         startAutoReconnect()
     }
 
-    func ensureConnected(_ pairing: PairedLight) async throws {
+    func ensureConnected(_ pairing: PairedLight, allowReconnect: Bool) async throws {
+        if !allowReconnect {
+            for _ in 0..<300 {
+                guard isAuthenticated else { throw BluetoothError.rememberedDeviceUnavailable }
+                if !isBusy { return }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            throw BluetoothError.operationInProgress
+        }
         remember(pairing)
         for _ in 0..<300 {
             if isAuthenticated && !isBusy { return }
@@ -497,6 +515,11 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     func setLight(_ setting: AwoxLightSetting) async throws {
         try await sendCommand(label: "Nastavení světla") { key, destination, sequence in
             try AwoxMeshProtocol.makeSettingPacket(key: key, target: destination, setting: setting, sequence: sequence)
+        }
+        switch setting {
+        case .whiteTemperature: commandedColorMode = .white
+        case .rgb: commandedColorMode = .color
+        default: break
         }
     }
 
@@ -883,6 +906,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         target = nil
         sequence = 0
         lastCommandTime = nil
+        commandedColorMode = nil
         isAuthenticated = false
         isBusy = false
     }
