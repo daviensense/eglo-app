@@ -138,7 +138,9 @@ The page uses Web Bluetooth and requires a Chromium-based browser with Web Bluet
 
 ## iOS application and GitHub Actions build
 
-The native project is `ios/EGLO.xcodeproj`. The app opens on a Home screen with tiles for
+The native project is `ios/EGLO.xcodeproj`. Its app icon is in
+`ios/EGLO/Assets.xcassets/AppIcon.appiconset`; the iOS build workflow checks that the
+compiled app includes it. The app opens on a Home screen with tiles for
 paired lights and groups. Each tile has separate circular On and Off icon buttons rather
 than a toggle, so they also work when the current state is unknown; opening a tile
 shows brightness, white temperature and colour controls. Groups have matching Home tiles
