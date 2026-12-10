@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct LibraryView: View {
     @ObservedObject var store: LibraryStore
+    @ObservedObject var sessions: LightSessionManager
     let selectLight: (ImportedLight, ImportedCredential) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var showImport = false
@@ -30,16 +31,22 @@ struct LibraryView: View {
                         Text("Zatím nejsou importována žádná světla.").foregroundStyle(.secondary)
                     }
                     ForEach(store.library.lights) { light in
-                        Button { choose(light) } label: {
+                        let isPaired = isAssociated(light)
+                        Button { if !isPaired { choose(light) } } label: {
                             HStack {
-                                Image(systemName: "lightbulb")
+                                Image(systemName: isPaired ? "lightbulb.fill" : "lightbulb")
                                 VStack(alignment: .leading) {
                                     Text(light.title)
                                     Text(light.type.isEmpty ? "Neznámý typ" : light.type)
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                if isPaired {
+                                    Label("Spárováno", systemImage: "checkmark.circle.fill")
+                                        .font(.caption).foregroundStyle(.green)
+                                } else {
+                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .swipeActions {
@@ -87,7 +94,7 @@ struct LibraryView: View {
             }
             .fullScreenCover(item: $editingGroup) { group in GroupEditor(store: store, initialGroup: group) }
             .fullScreenCover(item: $selectedGroup) { group in
-                GroupControlView(store: store, group: group)
+                GroupControlView(store: store, sessions: sessions, group: group)
             }
             .alert("Chyba", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) { error = nil }
@@ -104,6 +111,12 @@ struct LibraryView: View {
         } else {
             selectedLight = light
         }
+    }
+
+    private func isAssociated(_ light: ImportedLight) -> Bool {
+        guard store.library.peripheralIDs[light.id] != nil,
+              let credentialID = store.library.credentialIDs[light.id] else { return false }
+        return store.library.credentials.contains { $0.id == credentialID }
     }
 }
 

@@ -138,9 +138,12 @@ The page uses Web Bluetooth and requires a Chromium-based browser with Web Bluet
 
 ## iOS application and GitHub Actions build
 
-The native project is `ios/EGLO.xcodeproj`. The light library opens on launch; alternatively
-choose **Moje světla a import**. Select the
-correct AwoX Smart Control or HomeControl endpoint, and submit your account email and
+The native project is `ios/EGLO.xcodeproj`. The app opens on a Home screen with tiles for
+paired lights and groups. Each tile has separate circular On and Off icon buttons rather
+than a toggle, so they also work when the current state is unknown; opening a tile
+shows brightness, white temperature and colour controls. Groups have matching Home tiles
+and controls. Use **Importovat světla** to open the imported AwoX list and library tools.
+Select the correct AwoX Smart Control or HomeControl endpoint, and submit your account email and
 password to import lights and mesh credentials directly from AwoX over HTTPS. The request
 is explicit, redirects are rejected, and the account password and cloud session token
 are not saved. Mesh credentials, imported device data, groups and BLE associations are
@@ -150,44 +153,63 @@ use **Aktualizovat z AwoX cloudu** to refresh the list. A failed import leaves t
 library intact. Refresh removes group members no longer present in the returned list.
 
 The app declares a launch screen so iOS uses the device's native screen size rather than
-the legacy compatibility viewport. The library, import and group screens use full-screen
+the legacy compatibility viewport. The library, import and pairing screens use full-screen
 presentations, while controls still respect the notch and home-indicator safe areas.
 The build workflow checks the generated launch-screen entry. Verify the resulting build
 on the iPhone, including rotation and larger accessibility text.
 
-iOS does not expose a peripheral's MAC, and BLE names need not be unique. For each light
-initially select the imported light and its mesh network if requested, scan, select the
-corresponding BLE peripheral, confirm the mapping, and connect. For the first mapping,
-leave only the intended light powered on; do not reset it. After successful authentication
-the app remembers the iOS peripheral identifier and reuses it when possible. This manual
-identity confirmation cannot be safely inferred from the cloud JSON or a shared BLE name.
-Swipe an imported light to remove an incorrect saved association and pair it again.
-After pairing, select the light and tap an action: the app connects and authenticates
-automatically if needed, then sends that one command. A failed connection sends no command;
-the error is displayed and there is no automatic command retry. Selecting another light
-disconnects the previous one.
-The manual connection form remains available as a fallback. Do not copy passwords into
-chat, logs, or the Git repository.
+iOS does not expose a peripheral's MAC, and BLE names need not be unique. The imported list
+marks paired lights. Selecting an unpaired light opens Bluetooth pairing; the scan list is
+limited to advertised AwoX service devices or recognizable EGLO/AwoX/Bulb/Telink names,
+and excludes BLE identifiers already assigned to other lights. Confirm the intended
+physical light before pairing; leave only that light powered on for the first mapping and
+do not reset it. After successful authentication the app remembers the iOS peripheral
+identifier. Swipe a paired light to remove an incorrect association and pair it again.
 
-Create and edit groups under **Moje světla a import**. Each group member must first be
-individually associated and connected successfully. Open the group and choose an action;
-the app automatically opens a separate BLE session per member and sends
-commands concurrently; Bluetooth scheduling, connectivity and device firmware prevent
-guaranteeing perfectly simultaneous reaction or successful delivery. Failed group writes
-can leave only some members changed; check the lights and reconnect. There is no state
-readback, scene support or Siri integration.
+On launch, the app opens persistent BLE sessions for associated lights. If a lamp is
+temporarily unavailable, the app keeps scanning for its remembered peripheral and retries
+when it becomes visible while the app is active. iOS may suspend BLE activity while the app
+is in the background, so immediate reconnection cannot be guaranteed there.
 
-On/Off, white brightness, relative white temperature, RGB and colour brightness use the
-classic Telink and Connect.Z packet formats. Sliders and the colour wheel send their
-setting when released. Settings do not automatically power on the
-light and use the ranges described for the Windows control page above. A successful GATT write is not confirmation that a light
+Experimental Telink status readback reads characteristic `1911` after authentication and
+commands. The response is decrypted and its checksum verified; the last read power state
+is reflected by the power icons and the light's controls use the read brightness,
+temperature and colour. Known on-state mode codes select the matching tab; an off,
+transition or unrecognized mode does not select one. A read failure or disconnection makes
+the power state unknown; no successful write is treated as confirmation. Values are
+snapshots, not continuously monitored, and controls retain their last values if readback is
+unavailable. The app does not write to `1911` or subscribe to notifications.
+Compatibility and freshness have not been verified on the intended devices. Connect.Z
+readback is not supported: some models lack the standard notification descriptor required
+for their status responses.
+
+Create and edit groups under **Importovat světla**. Groups appear in their own Home section.
+Group commands are sent concurrently only to members that can be connected; an unavailable
+or unpaired member does not prevent commands reaching the other members. The app reports
+partial failures, but Bluetooth scheduling and device firmware prevent guaranteeing
+simultaneous reaction or successful delivery. Check the lights after a group action. There
+is no aggregate group state, scene support or Siri integration.
+
+On/Off, brightness, relative white temperature and RGB use the classic Telink and Connect.Z
+packet formats. The single brightness slider is enabled after choosing **Bílé** or
+**Barevné**; this selects which Telink brightness command is sent, not the physical
+light mode itself. Select the tab matching the light's current mode, then use the
+temperature gradient or colour control to change it. For groups, the selected brightness
+mode applies to all members. The slider supports white brightness from 1–100% and colour
+brightness from 10–100%; readback below those limits is shown, but setting such a value
+is rejected. Connect.Z uses the same brightness command for both modes.
+The colour wheel displays the read RGB colour and selects a fully saturated colour when
+changed. Sliders and the colour wheel send their setting when released.
+Settings do not automatically power on the
+light. A successful GATT write is not confirmation that a light
 reacted. These settings, cloud import, persistence and concurrent group operation still
 need an iOS build and physical verification on the intended devices.
 
 The GitHub Actions workflow runs fixed protocol-vector tests in an iOS Simulator before
 uploading the IPA. These tests cover login/session-key derivation, both power packet
-variants, setting packet vectors, cloud mapping and input validation; they do not simulate
-BLE hardware, Keychain persistence or prove that a particular lamp responds.
+variants, setting and synthetic Telink status packet vectors, cloud mapping, input validation, BLE pairing filtering
+and dispatch to available members when a group member fails; they do not simulate BLE
+hardware, Keychain persistence or prove that a particular lamp responds.
 
 The workflow at `.github/workflows/ios-build.yml` runs on GitHub's `macos-latest` runner
 when code is pushed to `main` or when manually started from the Actions tab. It builds

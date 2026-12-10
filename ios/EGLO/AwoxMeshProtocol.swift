@@ -21,6 +21,34 @@ struct AwoxTarget {
     let meshID: UInt16
 }
 
+struct TelinkLightState: Equatable {
+    let isOn: Bool
+    let mode: UInt8
+    let whiteBrightness: Int?
+    let whiteTemperature: Int?
+    let colorBrightness: Int?
+    let red: UInt8
+    let green: UInt8
+    let blue: UInt8
+    let readAt: Date
+
+    var colorMode: LightColorMode? {
+        guard isOn else { return nil }
+        switch mode {
+        case 1, 5: return .white
+        case 3: return .color
+        default: return nil
+        }
+    }
+
+    func brightness(for mode: LightColorMode) -> Int? {
+        switch mode {
+        case .white: return whiteBrightness
+        case .color: return colorBrightness
+        }
+    }
+}
+
 enum AwoxLightSetting {
     case whiteBrightness(Int)
     case whiteTemperature(Int)
@@ -28,8 +56,31 @@ enum AwoxLightSetting {
     case rgb(UInt8, UInt8, UInt8)
 }
 
+enum LightColorMode: Equatable {
+    case white
+    case color
+
+    func brightnessSetting(_ value: Int) -> AwoxLightSetting {
+        switch self {
+        case .white: return .whiteBrightness(value)
+        case .color: return .colorBrightness(value)
+        }
+    }
+}
+
 enum AwoxMeshProtocol {
     private static let maximumCredentialBytes = 16
+
+    static func hue(red: UInt8, green: UInt8, blue: UInt8) -> Double? {
+        let r = Double(red) / 255, g = Double(green) / 255, b = Double(blue) / 255
+        let maximum = max(r, g, b), minimum = min(r, g, b), delta = maximum - minimum
+        guard delta > 0 else { return nil }
+        let hue: Double
+        if maximum == r { hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6) }
+        else if maximum == g { hue = (b - r) / delta + 2 }
+        else { hue = (r - g) / delta + 4 }
+        return (hue + 6).truncatingRemainder(dividingBy: 6) / 6
+    }
 
     static func color(hue: Double, saturation: Double) throws -> AwoxLightSetting {
         guard hue.isFinite, saturation.isFinite, (0...1).contains(hue), (0...1).contains(saturation) else {
@@ -127,6 +178,45 @@ enum AwoxMeshProtocol {
             return try makeConnectZPacket(key: key, target: target, high: 6, low: 0, data: [isOn ? 1 : 0])
         }
         return try makeClassicPacket(key: key, target: target, opcode: 0xd0, data: [isOn ? 1 : 0], sequence: sequence)
+    }
+
+    static func decodeTelinkStatus(
+        key: [UInt8], target: AwoxTarget, packet: [UInt8], readAt: Date = Date()
+    ) throws -> TelinkLightState {
+        guard target.service == .mesh, key.count == 16, target.mac.count == 6,
+              packet.count == 20, packet[3] == 0 else {
+            throw ProtocolError.invalid("Odpověď stavu nemá očekávaný formát Telink.")
+        }
+        let nonce = Array(target.mac.reversed().prefix(3)) + Array(packet.prefix(5))
+        var counter = [UInt8](repeating: 0, count: 16)
+        counter.replaceSubrange(1..<9, with: nonce)
+        let stream = try encryptBlock(key: key, block: counter)
+        let payload = zip(packet[7...], stream).map { $0.0 ^ $0.1 }
+
+        var checkBase = [UInt8](repeating: 0, count: 16)
+        checkBase.replaceSubrange(0..<8, with: nonce)
+        checkBase[8] = UInt8(payload.count)
+        var checkInput = try encryptBlock(key: key, block: checkBase)
+        for index in payload.indices { checkInput[index] ^= payload[index] }
+        let check = try encryptBlock(key: key, block: checkInput)
+        guard packet[5] == check[0], packet[6] == check[1] else {
+            throw ProtocolError.invalid("Kontrolní součet odpovědi stavu nesouhlasí.")
+        }
+        let mode = payload[5]
+        guard mode < 40 else {
+            throw ProtocolError.invalid("Světlo vrátilo nerozpoznaný režim.")
+        }
+        let white = payload[6]
+        let temperature = payload[7]
+        let color = payload[8]
+        return TelinkLightState(
+            isOn: mode & 1 == 1,
+            mode: mode,
+            whiteBrightness: white <= 127 ? Int((Double(white) * 100 / 127).rounded()) : nil,
+            whiteTemperature: temperature <= 127 ? Int((Double(temperature) * 100 / 127).rounded()) : nil,
+            colorBrightness: color <= 100 ? Int(color) : nil,
+            red: payload[9], green: payload[10], blue: payload[11], readAt: readAt
+        )
     }
 
     static func makeSettingPacket(

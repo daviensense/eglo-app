@@ -1,10 +1,12 @@
 import SwiftUI
 
 @MainActor
-struct ContentView: View {
+struct PairingView: View {
     @StateObject private var bluetooth = BluetoothScanner()
-    @StateObject private var library = LibraryStore()
-    @State private var showLibrary = true
+    @ObservedObject var store: LibraryStore
+    let light: ImportedLight
+    let credential: ImportedCredential
+    @Environment(\.dismiss) private var dismiss
     @State private var importedLight: ImportedLight?
     @State private var importedCredentialID: String?
     @State private var selectedDeviceID: UUID?
@@ -36,15 +38,9 @@ struct ContentView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         header
-                        libraryButton
                         bluetoothCard
-                        if pairedLight == nil {
-                            devicesSection
-                            meshControlCard
-                        }
-                        powerControls
-                        lightSettings
-                        footer
+                        devicesSection
+                        meshControlCard
                     }
                     .padding(20)
                 }
@@ -52,44 +48,41 @@ struct ContentView: View {
             .navigationBarHidden(true)
         }
         .preferredColorScheme(.dark)
-        .fullScreenCover(isPresented: $showLibrary) {
-            LibraryView(store: library) { light, credential in
-                selectImported(light, credential: credential)
-            }
+        .onAppear {
+            bluetooth.setExcludedPeripheralIDs(Set(store.library.peripheralIDs.values))
+            selectImported(light, credential: credential)
         }
+        .onDisappear { bluetooth.disconnect() }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("EGLO")
-                .font(.system(size: 13, weight: .bold, design: .rounded))
-                .tracking(3)
-                .foregroundStyle(.cyan)
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("EGLO")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .tracking(3)
+                    .foregroundStyle(.cyan)
 
-            Text("Světla, pod kontrolou.")
-                .font(.system(size: 30, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
+                Text("Spárovat světlo")
+                    .font(.system(size: 30, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
 
-            Text("Ovládání mesh světel.")
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.65))
+                Text(light.title)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            Spacer()
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .padding(10)
+                    .background(.white.opacity(0.12), in: Circle())
+            }
+            .accessibilityLabel("Zavřít párování")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 24)
-    }
-
-    private var libraryButton: some View {
-        Button {
-            if bluetooth.isAuthenticated { bluetooth.disconnect() }
-            if bluetooth.isScanning { bluetooth.stopScanning() }
-            showLibrary = true
-        } label: {
-            Label("Moje světla a import", systemImage: "lightbulb.2")
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(bluetooth.isBusy || operationInProgress)
     }
 
     private var bluetoothCard: some View {
@@ -365,20 +358,20 @@ struct ContentView: View {
     private var canConnect: Bool {
         selectedDevice != nil && confirmedTarget && !bluetooth.isBusy && !operationInProgress &&
         !bluetooth.isAuthenticated && !macAddress.isEmpty && !meshID.isEmpty &&
-        (importedLight != nil ? library.library.credentials.contains { $0.id == importedCredentialID } :
+        (importedLight != nil ? store.library.credentials.contains { $0.id == importedCredentialID } :
             (!meshName.isEmpty && !meshPassword.isEmpty))
     }
 
     private var pairedLight: PairedLight? {
         guard let light = importedLight,
-              let identifier = library.library.peripheralIDs[light.id],
-              let credential = library.library.credentials.first(where: { $0.id == importedCredentialID }),
-              library.library.credentialIDs[light.id] == credential.id else { return nil }
+              let identifier = store.library.peripheralIDs[light.id],
+              let credential = store.library.credentials.first(where: { $0.id == importedCredentialID }),
+              store.library.credentialIDs[light.id] == credential.id else { return nil }
         return PairedLight(light: light, credential: credential, peripheralID: identifier)
     }
 
     private var canControl: Bool {
-        !showLibrary && !operationInProgress && !bluetooth.isBusy &&
+        !operationInProgress && !bluetooth.isBusy &&
         (bluetooth.isAuthenticated || pairedLight != nil)
     }
 
@@ -411,9 +404,9 @@ struct ContentView: View {
 
     private func connect() {
         guard let device = selectedDevice else { return }
-        let credential = library.library.credentials.first { $0.id == importedCredentialID }
+        let credential = store.library.credentials.first { $0.id == importedCredentialID }
         let light = importedLight
-        if let light, library.library.peripheralIDs.contains(where: { $0.key != light.id && $0.value == device.id }) {
+        if let light, store.library.peripheralIDs.contains(where: { $0.key != light.id && $0.value == device.id }) {
             bluetooth.showError(LibraryError.invalidResponse("Toto BLE zařízení je již přiřazené jinému světlu."))
             return
         }
@@ -431,7 +424,8 @@ struct ContentView: View {
                 meshPassword: password
             )
             if let light, let credential {
-                try library.associate(light.id, peripheralID: device.id, credentialID: credential.id)
+                try store.associate(light.id, peripheralID: device.id, credentialID: credential.id)
+                dismiss()
             }
         }
     }
@@ -446,7 +440,7 @@ struct ContentView: View {
         meshPassword = ""
         confirmedTarget = false
         selectedDeviceID = nil
-        if let identifier = library.library.peripheralIDs[light.id], bluetooth.restoreDevice(identifier) {
+        if let identifier = store.library.peripheralIDs[light.id], bluetooth.restoreDevice(identifier) {
             selectedDeviceID = identifier
             confirmedTarget = true
         }
@@ -479,13 +473,219 @@ struct ContentView: View {
 }
 
 @MainActor
+struct PowerControls: View {
+    let name: String
+    var currentState: Bool? = nil
+    let action: (Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            powerButton(isOn: true)
+            powerButton(isOn: false)
+        }
+    }
+
+    private func powerButton(isOn: Bool) -> some View {
+        let isSelected = currentState == isOn
+        return Button {
+            action(isOn)
+        } label: {
+            Image(systemName: isOn ? "poweron" : "poweroff")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(isSelected ? Color.white : (isOn ? Color.teal : Color.secondary))
+                .frame(width: 32, height: 32)
+                .background(isSelected ? Color.teal : Color.secondary.opacity(0.14), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isOn ? "Zapnout \(name)" : "Vypnout \(name)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+@MainActor
+struct LightSettingsControls: View {
+    let reading: TelinkLightState?
+    let send: (LightCommand) -> Void
+    let onError: (Error) -> Void
+    @State private var mode: LightColorMode?
+    @State private var brightness = 100.0
+    @State private var brightnessIsKnown = false
+    @State private var whiteTemperature = 50.0
+    @State private var temperatureIsKnown = false
+    @State private var isEditing = false
+
+    init(reading: TelinkLightState? = nil, send: @escaping (LightCommand) -> Void,
+         onError: @escaping (Error) -> Void) {
+        self.reading = reading
+        self.send = send
+        self.onError = onError
+    }
+
+    var body: some View {
+        Group {
+            Section {
+                HStack(spacing: 8) {
+                    modeButton("Bílé", mode: .white)
+                    modeButton("Barevné", mode: .color)
+                }
+            } footer: {
+                Text("Vyber režim odpovídající světlu, pokud jej nelze načíst.")
+            }
+
+            Section("Jas") {
+                VStack(alignment: .leading) {
+                    Text(brightnessIsKnown ? "Jas: \(Int(brightness)) %" : "Jas: neznámý")
+                    Slider(value: $brightness, in: min(minimumBrightness, brightness)...100, step: 1) { editing in
+                        isEditing = editing
+                        if editing { brightnessIsKnown = true }
+                        if !editing, let mode {
+                            guard brightness >= minimumBrightness else {
+                                onError(LibraryError.invalidResponse("Jas pro tento režim musí být alespoň \(Int(minimumBrightness)) %."))
+                                return
+                            }
+                            send(.setting(mode.brightnessSetting(Int(brightness))))
+                        }
+                    }
+                    .disabled(mode == nil)
+                }
+                if mode == nil {
+                    Text("Nejprve vyber bílé nebo barevné světlo.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+
+            if mode == .white {
+                Section("Bílé světlo") {
+                    WhiteTemperatureControl(value: $whiteTemperature, isKnown: temperatureIsKnown,
+                                            onEditingChanged: { editing in
+                        isEditing = editing
+                        if editing { temperatureIsKnown = true }
+                    }) {
+                        send(.setting(.whiteTemperature(Int(whiteTemperature))))
+                    }
+                }
+            } else if mode == .color {
+                Section("Barevné světlo") {
+                    ColorSpectrum(reading: reading, onEditingChanged: { isEditing = $0 },
+                                  onSetting: { send(.setting($0)) }, onError: onError)
+                }
+            }
+        }
+        .onAppear { applyReading(reading) }
+        .onChange(of: reading) { applyReading($0) }
+    }
+
+    private var minimumBrightness: Double { mode == .white ? 1 : 10 }
+
+    private func applyReading(_ reading: TelinkLightState?) {
+        guard let reading, !isEditing else { return }
+        if let readMode = reading.colorMode { mode = readMode }
+        if let mode {
+            if let value = reading.brightness(for: mode) {
+                brightness = Double(value)
+                brightnessIsKnown = true
+            } else {
+                brightnessIsKnown = false
+            }
+        }
+        if let value = reading.whiteTemperature {
+            whiteTemperature = Double(value)
+            temperatureIsKnown = true
+        } else {
+            temperatureIsKnown = false
+        }
+    }
+
+    private func modeButton(_ title: String, mode: LightColorMode) -> some View {
+        Button {
+            let modeChanged = self.mode != mode
+            self.mode = mode
+            if let reading {
+                if let value = reading.brightness(for: mode) {
+                    brightness = Double(value)
+                    brightnessIsKnown = true
+                } else {
+                    brightnessIsKnown = false
+                }
+            } else if modeChanged {
+                brightnessIsKnown = false
+            }
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .foregroundStyle(self.mode == mode ? Color.white : Color.accentColor)
+                .background(self.mode == mode ? Color.accentColor : Color.accentColor.opacity(0.1),
+                            in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(self.mode == mode ? .isSelected : [])
+    }
+}
+
+@MainActor
+private struct WhiteTemperatureControl: View {
+    @Binding var value: Double
+    let isKnown: Bool
+    let onEditingChanged: (Bool) -> Void
+    let onCommit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(isKnown ? "Teplota bílé: \(Int(value)) %" : "Teplota bílé: neznámá")
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(LinearGradient(
+                            colors: [Color(red: 0.75, green: 0.88, blue: 1),
+                                     .white,
+                                     Color(red: 1, green: 0.72, blue: 0.36)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ))
+                        .frame(height: 32)
+                        .overlay(Capsule().stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+                    Circle()
+                        .fill(.white)
+                        .frame(width: 26, height: 26)
+                        .overlay(Circle().stroke(Color.secondary, lineWidth: 2))
+                        .shadow(radius: 2)
+                        .offset(x: max(0, geometry.size.width - 26) * CGFloat(value) / 100)
+                    Slider(value: $value, in: 0...100, step: 1) { editing in
+                        onEditingChanged(editing)
+                        if !editing { onCommit() }
+                    }
+                    .opacity(0.02)
+                    .accessibilityLabel("Teplota bílého světla")
+                    .accessibilityValue("\(Int(value)) procent")
+                }
+                .frame(height: 44)
+            }
+            .frame(height: 44)
+            Text("Odstín je orientační; skutečný rozsah závisí na světle.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+}
+
+@MainActor
 struct ColorSpectrum: View {
+    let reading: TelinkLightState?
+    let onEditingChanged: (Bool) -> Void
     let onSetting: (AwoxLightSetting) -> Void
     let onError: (Error) -> Void
     @State private var hue = 0.0
-    @State private var saturation = 1.0
+    @State private var hueIsDefined = false
+    @State private var displayedColor: Color?
+    @State private var isDragging = false
 
-    init(onSetting: @escaping (AwoxLightSetting) -> Void, onError: @escaping (Error) -> Void) {
+    init(reading: TelinkLightState? = nil, onEditingChanged: @escaping (Bool) -> Void = { _ in },
+         onSetting: @escaping (AwoxLightSetting) -> Void, onError: @escaping (Error) -> Void) {
+        self.reading = reading
+        self.onEditingChanged = onEditingChanged
         self.onSetting = onSetting
         self.onError = onError
     }
@@ -502,33 +702,58 @@ struct ColorSpectrum: View {
                                                 center: .center), lineWidth: 32)
                         .frame(width: max(0, size - 40), height: max(0, size - 40))
                     Circle()
-                        .fill(Color(hue: hue, saturation: saturation, brightness: 1))
+                        .fill(displayedColor ?? (hueIsDefined
+                            ? Color(hue: hue, saturation: 1, brightness: 1)
+                            : Color.secondary.opacity(0.3)))
                         .frame(width: 56, height: 56)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { updateHue($0.location, size: geometry.size) }
+                    .onChanged {
+                        if !isDragging {
+                            isDragging = true
+                            onEditingChanged(true)
+                        }
+                        displayedColor = nil
+                        hueIsDefined = true
+                        updateHue($0.location, size: geometry.size)
+                    }
                     .onEnded { value in
                         updateHue(value.location, size: geometry.size)
+                        isDragging = false
+                        onEditingChanged(false)
                         applyColor()
                     })
                 .accessibilityLabel("Odstín")
-                .accessibilityValue("\(Int(hue * 360)) stupňů")
+                .accessibilityValue(hueIsDefined ? "\(Int(hue * 360)) stupňů" : "Odstín neurčen")
                 .accessibilityAdjustableAction { direction in
                     switch direction {
                     case .increment: hue = (hue + 1.0 / 36).truncatingRemainder(dividingBy: 1)
                     case .decrement: hue = (hue + 35.0 / 36).truncatingRemainder(dividingBy: 1)
                     @unknown default: return
                     }
+                    displayedColor = nil
+                    hueIsDefined = true
                     applyColor()
                 }
             }
             .frame(height: 220)
-            Text("Sytost: \(Int(saturation * 100)) %")
-            Slider(value: $saturation, in: 0...1, step: 0.01, onEditingChanged: { editing in
-                if !editing { applyColor() }
-            })
+        }
+        .onAppear { applyReading(reading) }
+        .onChange(of: reading) { applyReading($0) }
+    }
+
+    private func applyReading(_ reading: TelinkLightState?) {
+        guard let reading, !isDragging else { return }
+        displayedColor = Color(red: Double(reading.red) / 255,
+                               green: Double(reading.green) / 255,
+                               blue: Double(reading.blue) / 255)
+        if let value = AwoxMeshProtocol.hue(red: reading.red, green: reading.green, blue: reading.blue) {
+            hue = value
+            hueIsDefined = true
+        } else {
+            hueIsDefined = false
         }
     }
 
@@ -541,7 +766,7 @@ struct ColorSpectrum: View {
     }
 
     private func applyColor() {
-        do { onSetting(try AwoxMeshProtocol.color(hue: hue, saturation: saturation)) }
+        do { onSetting(try AwoxMeshProtocol.color(hue: hue, saturation: 1)) }
         catch { onError(error) }
     }
 }

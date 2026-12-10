@@ -87,6 +87,83 @@ final class AwoxMeshProtocolTests: XCTestCase {
         }
     }
 
+    func testSharedBrightnessUsesSelectedModeForBothProtocols() throws {
+        let key = Array(UInt8(0)...UInt8(15))
+        for service in [AwoxService.mesh, .zigbee] {
+            let target = try AwoxMeshProtocol.makeTarget(
+                service: service, mac: "11:22:33:44:55:66", meshID: "4660"
+            )
+            for value in [10, 50, 100] {
+                let white = try AwoxMeshProtocol.makeSettingPacket(
+                    key: key, target: target, setting: LightColorMode.white.brightnessSetting(value), sequence: 1
+                )
+                let color = try AwoxMeshProtocol.makeSettingPacket(
+                    key: key, target: target, setting: LightColorMode.color.brightnessSetting(value), sequence: 1
+                )
+                XCTAssertEqual(white, try AwoxMeshProtocol.makeSettingPacket(
+                    key: key, target: target, setting: .whiteBrightness(value), sequence: 1
+                ))
+                XCTAssertEqual(color, try AwoxMeshProtocol.makeSettingPacket(
+                    key: key, target: target, setting: .colorBrightness(value), sequence: 1
+                ))
+                if service == .zigbee {
+                    XCTAssertEqual(white, color)
+                } else {
+                    XCTAssertNotEqual(white, color)
+                }
+            }
+        }
+    }
+
+    func testTelinkStatusDecryptsAndValidatesChecksum() throws {
+        let target = try AwoxMeshProtocol.makeTarget(
+            service: .mesh, mac: "11:22:33:44:55:66", meshID: "4660"
+        )
+        let key = Array(UInt8(0)...UInt8(15))
+        let packet = bytes("0102030004f558e95f6f9dc4983a353c11d457d6")
+        let time = Date(timeIntervalSince1970: 1234)
+        let state = try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: target, packet: packet, readAt: time)
+        XCTAssertTrue(state.isOn)
+        XCTAssertEqual(state.mode, 3)
+        XCTAssertEqual(state.whiteBrightness, 50)
+        XCTAssertEqual(state.whiteTemperature, 100)
+        XCTAssertEqual(state.colorBrightness, 45)
+        XCTAssertEqual([state.red, state.green, state.blue], [0x12, 0x34, 0x56])
+        XCTAssertEqual(state.readAt, time)
+        XCTAssertEqual(state.colorMode, .color)
+        XCTAssertEqual(state.brightness(for: .white), 50)
+        XCTAssertEqual(state.brightness(for: .color), 45)
+        let offPacket = bytes("0102030004ad1be95f6f9dc49b7a4a1103e001d6")
+        let offState = try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: target, packet: offPacket)
+        XCTAssertFalse(offState.isOn)
+        XCTAssertNil(offState.colorMode)
+
+        var corrupted = packet
+        corrupted[12] ^= 1
+        XCTAssertThrowsError(try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: target, packet: corrupted))
+        XCTAssertThrowsError(try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: target, packet: Array(packet.dropLast())))
+        XCTAssertThrowsError(try AwoxMeshProtocol.decodeTelinkStatus(key: Array(repeating: 0, count: 16),
+                                                                    target: target, packet: packet))
+        let connectZ = try AwoxMeshProtocol.makeTarget(
+            service: .zigbee, mac: "11:22:33:44:55:66", meshID: "4660"
+        )
+        XCTAssertThrowsError(try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: connectZ, packet: packet))
+    }
+
+    func testTelinkReadbackModeAndColorHue() throws {
+        let white = TelinkLightState(isOn: true, mode: 5, whiteBrightness: 5, whiteTemperature: 40,
+                                     colorBrightness: 80, red: 255, green: 0, blue: 0, readAt: Date())
+        XCTAssertEqual(white.colorMode, .white)
+        XCTAssertEqual(white.brightness(for: .white), 5)
+        let transition = TelinkLightState(isOn: true, mode: 7, whiteBrightness: 5, whiteTemperature: 40,
+                                          colorBrightness: 80, red: 255, green: 0, blue: 0, readAt: Date())
+        XCTAssertNil(transition.colorMode)
+        XCTAssertEqual(try XCTUnwrap(AwoxMeshProtocol.hue(red: 255, green: 0, blue: 0)), 0, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(AwoxMeshProtocol.hue(red: 0, green: 255, blue: 0)), 1.0 / 3, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(AwoxMeshProtocol.hue(red: 0, green: 0, blue: 255)), 2.0 / 3, accuracy: 0.000001)
+        XCTAssertNil(AwoxMeshProtocol.hue(red: 40, green: 40, blue: 40))
+    }
+
     func testColorSpectrumConvertsHueAndSaturationToRGB() throws {
         let vectors: [(Double, Double, [UInt8])] = [
             (0, 1, [255, 0, 0]), (1.0 / 3, 1, [0, 255, 0]),
@@ -230,6 +307,55 @@ final class AwoxMeshProtocolTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testGroupCommandContinuesForLightsThatConnectedSuccessfully() async {
+        let available = FakeLightCommandSession()
+        let unavailable = FakeLightCommandSession()
+        unavailable.failConnection = true
+
+        let outcomes = await LightCommandRunner.sendToAll(.power(true), targets: [
+            (name: "Available", pairing: testPairing(), session: available),
+            (name: "Unavailable", pairing: testPairing(), session: unavailable)
+        ])
+
+        XCTAssertEqual(outcomes.count, 2)
+        XCTAssertNil(outcomes.first(where: { $0.lightName == "Available" })?.error)
+        XCTAssertNotNil(outcomes.first(where: { $0.lightName == "Unavailable" })?.error)
+        XCTAssertEqual(available.events, ["connect", "on"])
+        XCTAssertEqual(unavailable.events, ["connect"])
+    }
+
+    func testBLEPairingFilterAcceptsAwoXDevicesButExcludesPairedIdentifiers() {
+        let pairedID = UUID()
+        let discoveredID = UUID()
+        let service = AwoXBLEPairingFilter.serviceUUID
+
+        XCTAssertTrue(AwoXBLEPairingFilter.accepts(
+            identifier: discoveredID,
+            name: "Unknown",
+            advertisedServiceUUIDs: [service.lowercased()],
+            pairedPeripheralIDs: [pairedID]
+        ))
+        XCTAssertTrue(AwoXBLEPairingFilter.accepts(
+            identifier: discoveredID,
+            name: "Bulb 3",
+            advertisedServiceUUIDs: [],
+            pairedPeripheralIDs: [pairedID]
+        ))
+        XCTAssertFalse(AwoXBLEPairingFilter.accepts(
+            identifier: discoveredID,
+            name: "Headphones",
+            advertisedServiceUUIDs: [],
+            pairedPeripheralIDs: [pairedID]
+        ))
+        XCTAssertFalse(AwoXBLEPairingFilter.accepts(
+            identifier: pairedID,
+            name: "EGLO Lamp",
+            advertisedServiceUUIDs: [service],
+            pairedPeripheralIDs: [pairedID]
+        ))
+    }
+
     private func testPairing() -> PairedLight {
         PairedLight(
             light: ImportedLight(name: "Light", mac: "11:22:33:44:55:66", meshID: 1, type: "a.tlmesh.b"),
@@ -252,7 +378,8 @@ final class AwoxMeshProtocolTests: XCTestCase {
         var failConnection = false
         var events: [String] = []
 
-        func connectRemembered(_ pairing: PairedLight) async throws {
+        func ensureConnected(_ pairing: PairedLight) async throws {
+            guard !isAuthenticated else { return }
             events.append("connect")
             if failConnection { throw Failure.connection }
             isAuthenticated = true

@@ -22,10 +22,36 @@ enum LightCommand {
     case setting(AwoxLightSetting)
 }
 
+enum AwoXBLEPairingFilter {
+    static let serviceUUID = "00010203-0405-0607-0809-0A0B0C0D1910"
+
+    static func accepts(
+        identifier: UUID,
+        name: String,
+        advertisedServiceUUIDs: [String],
+        pairedPeripheralIDs: Set<UUID>
+    ) -> Bool {
+        guard !pairedPeripheralIDs.contains(identifier) else { return false }
+        if advertisedServiceUUIDs.contains(where: {
+            $0.caseInsensitiveCompare(serviceUUID) == .orderedSame
+        }) {
+            return true
+        }
+        let normalizedName = name.uppercased()
+        return normalizedName.contains("EGLO") || normalizedName.contains("AWOX") ||
+            normalizedName.contains("BULB") || normalizedName.contains("TELINK")
+    }
+}
+
+struct LightCommandOutcome {
+    let lightName: String
+    let error: String?
+}
+
 @MainActor
 protocol LightCommandSession: AnyObject {
     var isAuthenticated: Bool { get }
-    func connectRemembered(_ pairing: PairedLight) async throws
+    func ensureConnected(_ pairing: PairedLight) async throws
     func setPower(_ isOn: Bool) async throws
     func setLight(_ setting: AwoxLightSetting) async throws
 }
@@ -33,15 +59,170 @@ protocol LightCommandSession: AnyObject {
 @MainActor
 enum LightCommandRunner {
     static func send(_ command: LightCommand, using session: LightCommandSession, pairing: PairedLight?) async throws {
-        if !session.isAuthenticated {
-            guard let pairing else { throw BluetoothError.notAuthenticated }
-            try await session.connectRemembered(pairing)
+        if let pairing {
+            try await session.ensureConnected(pairing)
+        } else if !session.isAuthenticated {
+            throw BluetoothError.notAuthenticated
         }
         guard session.isAuthenticated else { throw BluetoothError.notAuthenticated }
         switch command {
         case .power(let isOn): try await session.setPower(isOn)
         case .setting(let setting): try await session.setLight(setting)
         }
+    }
+
+    static func sendToAll(
+        _ command: LightCommand,
+        targets: [(name: String, pairing: PairedLight, session: LightCommandSession)]
+    ) async -> [LightCommandOutcome] {
+        await withTaskGroup(of: LightCommandOutcome.self) { tasks in
+            for target in targets {
+                tasks.addTask { @MainActor in
+                    do {
+                        try await send(command, using: target.session, pairing: target.pairing)
+                        return LightCommandOutcome(lightName: target.name, error: nil)
+                    } catch {
+                        return LightCommandOutcome(lightName: target.name, error: error.localizedDescription)
+                    }
+                }
+            }
+            var outcomes: [LightCommandOutcome] = []
+            for await outcome in tasks { outcomes.append(outcome) }
+            return outcomes
+        }
+    }
+}
+
+@MainActor
+final class LightSessionManager: ObservableObject {
+    @Published private(set) var scanners: [String: BluetoothScanner] = [:]
+    @Published private(set) var status = ""
+    @Published private(set) var lightStatuses: [String: String] = [:]
+    @Published private(set) var lightReadings: [String: TelinkLightState] = [:]
+    private var scannerSubscriptions: [String: AnyCancellable] = [:]
+    private var readingSubscriptions: [String: AnyCancellable] = [:]
+
+    func synchronize(with library: LightLibrary) {
+        let validIDs = Set(library.lights.map(\.id))
+        var addedSession = false
+        let removedIDs = scanners.keys.filter { !validIDs.contains($0) || library.peripheralIDs[$0] == nil }
+        for lightID in removedIDs {
+            scanners[lightID]?.disconnect()
+            scanners.removeValue(forKey: lightID)
+            scannerSubscriptions.removeValue(forKey: lightID)
+            readingSubscriptions.removeValue(forKey: lightID)
+            lightStatuses.removeValue(forKey: lightID)
+            lightReadings.removeValue(forKey: lightID)
+        }
+
+        for light in library.lights {
+            guard let peripheralID = library.peripheralIDs[light.id],
+                  let credentialID = library.credentialIDs[light.id],
+                  let credential = library.credentials.first(where: { $0.id == credentialID }) else { continue }
+            let pairing = PairedLight(light: light, credential: credential, peripheralID: peripheralID)
+            let scanner: BluetoothScanner
+            if let existing = scanners[light.id] {
+                scanner = existing
+            } else {
+                scanner = BluetoothScanner()
+                scanners[light.id] = scanner
+                addedSession = true
+                scannerSubscriptions[light.id] = scanner.$status
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] value in
+                        self?.lightStatuses[light.id] = value
+                        self?.status = value
+                    }
+                readingSubscriptions[light.id] = scanner.$lightState
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] value in
+                        self?.lightReadings[light.id] = value
+                    }
+            }
+            scanner.remember(pairing)
+        }
+        if addedSession {
+            status = "Připojuji spárovaná světla…"
+        }
+    }
+
+    func scanner(for lightID: String) -> BluetoothScanner? {
+        scanners[lightID]
+    }
+
+    func connect(_ lightIDs: [String], library: LightLibrary) async -> String {
+        let entries: [(String, PairedLight, BluetoothScanner)] = lightIDs.compactMap { lightID in
+            guard let light = library.lights.first(where: { $0.id == lightID }),
+                  let peripheralID = library.peripheralIDs[lightID],
+                  let credentialID = library.credentialIDs[lightID],
+                  let credential = library.credentials.first(where: { $0.id == credentialID }),
+                  let scanner = scanners[lightID] else { return nil }
+            return (light.title, PairedLight(light: light, credential: credential, peripheralID: peripheralID), scanner)
+        }
+        let missingCount = max(0, Set(lightIDs).count - entries.count)
+        let results = await withTaskGroup(of: (String, String?).self) { tasks in
+            for (name, pairing, scanner) in entries {
+                tasks.addTask { @MainActor in
+                    do {
+                        try await scanner.ensureConnected(pairing)
+                        return (name, nil)
+                    } catch {
+                        return (name, error.localizedDescription)
+                    }
+                }
+            }
+            var completed: [(String, String?)] = []
+            for await result in tasks { completed.append(result) }
+            return completed
+        }
+        let connected = results.filter { $0.1 == nil }.count
+        let failures = results.compactMap { name, error in error.map { "\(name): \($0)" } }
+        let unavailable = missingCount + failures.count
+        if unavailable == 0 {
+            status = "Připojeno \(connected) světel."
+        } else if connected > 0 {
+            status = "Připojeno \(connected) světel; \(unavailable) dalších není dostupných."
+        } else {
+            status = "Není připojeno žádné světlo." +
+                (failures.isEmpty ? "" : " \(failures.joined(separator: "; ")).")
+        }
+        return status
+    }
+
+    func send(_ command: LightCommand, to lightIDs: [String], library: LightLibrary) async -> String {
+        let uniqueIDs = Array(Set(lightIDs))
+        let entries: [(String, PairedLight, BluetoothScanner)] = uniqueIDs.compactMap { lightID in
+            guard let light = library.lights.first(where: { $0.id == lightID }),
+                  let peripheralID = library.peripheralIDs[lightID],
+                  let credentialID = library.credentialIDs[lightID],
+                  let credential = library.credentials.first(where: { $0.id == credentialID }),
+                  let scanner = scanners[lightID] else { return nil }
+            return (light.title, PairedLight(light: light, credential: credential, peripheralID: peripheralID), scanner)
+        }
+        let missingCount = max(0, uniqueIDs.count - entries.count)
+        guard !entries.isEmpty else {
+            status = "Ve skupině není žádné spárované světlo."
+            return status
+        }
+
+        let results = await LightCommandRunner.sendToAll(command, targets: entries.map {
+            (name: $0.0, pairing: $0.1, session: $0.2)
+        })
+        let succeeded = results.filter { $0.error == nil }.count
+        let failures = results.compactMap { outcome in
+            outcome.error.map { "\(outcome.lightName): \($0)" }
+        }
+        let unavailable = missingCount + failures.count
+        if unavailable == 0 {
+            status = "Příkaz odeslán \(succeeded) světlům. Reakci ověř pohledem."
+        } else if succeeded > 0 {
+            let detail = failures.isEmpty ? "" : " \(failures.joined(separator: "; "))."
+            status = "Příkaz odeslán \(succeeded) z \(uniqueIDs.count) světel; \(unavailable) dalších není dostupných." + detail
+        } else {
+            status = "Příkaz se nepodařilo odeslat." +
+                (failures.isEmpty ? "" : " \(failures.joined(separator: "; ")).")
+        }
+        return status
     }
 }
 
@@ -54,24 +235,36 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     @Published private(set) var canScan = false
     @Published private(set) var isBusy = false
     @Published private(set) var isAuthenticated = false
+    @Published private(set) var lightState: TelinkLightState?
 
     private let awoxService = CBUUID(string: "00010203-0405-0607-0809-0a0b0c0d1910")
     private let authUUID = CBUUID(string: "00010203-0405-0607-0809-0a0b0c0d1914")
     private let commandUUID = CBUUID(string: "00010203-0405-0607-0809-0a0b0c0d1912")
+    private let statusUUID = CBUUID(string: "00010203-0405-0607-0809-0a0b0c0d1911")
     private var central: CBCentralManager!
     private var selectedPeripheral: CBPeripheral?
     private var authCharacteristic: CBCharacteristic?
     private var commandCharacteristic: CBCharacteristic?
+    private var statusCharacteristic: CBCharacteristic?
     private var target: AwoxTarget?
     private var sessionKey: [UInt8]?
     private var sequence: UInt32 = 0
     private var lastCommandTime: Date?
+    private var excludedPeripheralIDs = Set<UUID>()
+    private var rememberedPairing: PairedLight?
+    private var reconnectWorkItem: DispatchWorkItem?
+    private var autoConnectAttemptInProgress = false
 
     private var connectionContinuation: CheckedContinuation<Void, Error>?
     private var serviceContinuation: CheckedContinuation<CBService, Error>?
     private var characteristicsContinuation: CheckedContinuation<(CBCharacteristic, CBCharacteristic), Error>?
     private var writeContinuation: CheckedContinuation<Void, Error>?
     private var readContinuation: CheckedContinuation<[UInt8], Error>?
+    private var statusContinuation: CheckedContinuation<[UInt8], Error>?
+    private var statusTimeout: DispatchWorkItem?
+    private var statusReadTimedOut = false
+    private var statusRefreshTask: Task<Void, Never>?
+    private var connectionGeneration = 0
     private var timeoutWorkItem: DispatchWorkItem?
 
     var iconName: String {
@@ -81,6 +274,10 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     override init() {
         super.init()
         central = CBCentralManager(delegate: self, queue: .main)
+    }
+
+    func setExcludedPeripheralIDs(_ identifiers: Set<UUID>) {
+        excludedPeripheralIDs = identifiers
     }
 
     func startScanning() {
@@ -98,6 +295,40 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         central.scanForPeripherals(withServices: nil, options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false
         ])
+    }
+
+    func remember(_ pairing: PairedLight) {
+        let changed = rememberedPairing.map {
+            $0.peripheralID != pairing.peripheralID ||
+            $0.credential.service != pairing.credential.service ||
+            $0.credential.name != pairing.credential.name ||
+            $0.credential.password != pairing.credential.password ||
+            $0.light.mac != pairing.light.mac ||
+            $0.light.meshID != pairing.light.meshID
+        } ?? true
+        rememberedPairing = pairing
+        reconnectWorkItem?.cancel()
+        if changed, isAuthenticated {
+            tearDown()
+        }
+        startAutoReconnect()
+    }
+
+    func ensureConnected(_ pairing: PairedLight) async throws {
+        remember(pairing)
+        for _ in 0..<300 {
+            if isAuthenticated && !isBusy { return }
+            if !isBusy { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if isAuthenticated && !isBusy { return }
+        if !isScanning { startAutoReconnect() }
+        for _ in 0..<300 {
+            if isAuthenticated && !isBusy { return }
+            if !isScanning && !isBusy { startAutoReconnect() }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw BluetoothError.rememberedDeviceUnavailable
     }
 
     func stopScanning() {
@@ -118,23 +349,46 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         return true
     }
 
-    func connectRemembered(_ pairing: PairedLight) async throws {
-        guard !isBusy, !isAuthenticated else { throw BluetoothError.operationInProgress }
-        let deadline = Date().addingTimeInterval(5)
-        while central.state == .unknown || central.state == .resetting {
-            guard Date() < deadline else { throw BluetoothError.bluetoothUnavailable }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        guard central.state == .poweredOn else { throw BluetoothError.bluetoothUnavailable }
-        guard restoreDevice(pairing.peripheralID),
-              let device = devices.first(where: { $0.id == pairing.peripheralID }) else {
-            throw BluetoothError.rememberedDeviceUnavailable
-        }
+    private func authenticate(_ device: DiscoveredDevice, pairing: PairedLight) async throws {
         try await connectAndAuthenticate(
             device: device, service: pairing.credential.service, mac: pairing.light.mac,
             meshID: String(pairing.light.meshID), meshName: pairing.credential.name,
             meshPassword: pairing.credential.password
         )
+    }
+
+    private func startAutoReconnect() {
+        guard let pairing = rememberedPairing, !isAuthenticated, !isBusy,
+              !autoConnectAttemptInProgress, central.state == .poweredOn else { return }
+        if restoreDevice(pairing.peripheralID),
+           let device = devices.first(where: { $0.id == pairing.peripheralID }) {
+            central.stopScan()
+            isScanning = false
+            autoConnectAttemptInProgress = true
+            reconnectWorkItem?.cancel()
+            Task {
+                defer { autoConnectAttemptInProgress = false }
+                do {
+                    try await authenticate(device, pairing: pairing)
+                } catch {
+                    scheduleReconnect()
+                }
+            }
+        } else if !isScanning {
+            isScanning = true
+            status = "Hledám spárované světlo \(pairing.light.title)…"
+            central.scanForPeripherals(withServices: nil, options: [
+                CBCentralManagerScanOptionAllowDuplicatesKey: false
+            ])
+        }
+    }
+
+    private func scheduleReconnect() {
+        guard rememberedPairing != nil else { return }
+        reconnectWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.startAutoReconnect() }
+        reconnectWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: item)
     }
 
     func connectAndAuthenticate(
@@ -187,7 +441,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
                 (continuation: CheckedContinuation<(CBCharacteristic, CBCharacteristic), Error>) in
                 characteristicsContinuation = continuation
                 armTimeout()
-                device.peripheral.discoverCharacteristics([authUUID, commandUUID], for: service)
+                device.peripheral.discoverCharacteristics([authUUID, commandUUID, statusUUID], for: service)
             }
             authCharacteristic = characteristics.0
             commandCharacteristic = characteristics.1
@@ -225,10 +479,16 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             sequence = UInt32.random(in: 1...0x00ff_fffe)
             lastCommandTime = nil
             isAuthenticated = true
-            status = "Mesh přihlášení přijato. Světlo připraveno; jeho stav není načten."
+            if destination.service == .mesh {
+                status = "Mesh přihlášení přijato. Načítám stav světla…"
+                scheduleStatusRead()
+            } else {
+                status = "Připojeno. Čtení stavu Connect.Z není podporováno."
+            }
         } catch {
             tearDown()
             status = "Připojení nebo mesh přihlášení selhalo: \(error.localizedDescription)"
+            scheduleReconnect()
             throw error
         }
     }
@@ -261,6 +521,8 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         let nextSequence = sequence + 1
         let packet = try makePacket(key, destination, nextSequence)
 
+        lightState = nil
+        statusRefreshTask?.cancel()
         isBusy = true
         defer { isBusy = false }
         do {
@@ -278,6 +540,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             lastCommandTime = Date()
             let writeStatus = acknowledged ? "BLE zápis dokončen" : "odesláno bez BLE potvrzení"
             status = "\(label): \(writeStatus). Reakci zkontroluj pohledem."
+            if destination.service == .mesh { scheduleStatusRead() }
         } catch {
             tearDown()
             status = "Příkaz selhal; mesh session byla ukončena: \(error.localizedDescription)"
@@ -286,6 +549,11 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     }
 
     func disconnect() {
+        rememberedPairing = nil
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        central.stopScan()
+        isScanning = false
         failPending(BluetoothError.disconnected)
         tearDown()
         status = "Odpojeno. Mesh session klíč byl odstraněn."
@@ -295,11 +563,74 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         status = "Chyba: \(error.localizedDescription)"
     }
 
+    private func scheduleStatusRead() {
+        statusRefreshTask?.cancel()
+        statusRefreshTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 500_000_000) }
+            catch { return }
+            await self?.refreshLightState()
+        }
+    }
+
+    func refreshLightState() async {
+        guard isAuthenticated, let target, let key = sessionKey,
+              let peripheral = selectedPeripheral else {
+            lightState = nil
+            status = "Stav nelze načíst: světlo není připojeno."
+            return
+        }
+        guard target.service == .mesh else {
+            lightState = nil
+            status = "Čtení stavu Connect.Z není podporováno."
+            return
+        }
+        guard !isBusy else {
+            status = "Stav nelze načíst během jiné Bluetooth operace."
+            return
+        }
+        guard !statusReadTimedOut else {
+            status = "Čtení stavu vypršelo; další pokus je možný po opětovném připojení."
+            return
+        }
+        guard let characteristic = statusCharacteristic, characteristic.properties.contains(.read) else {
+            lightState = nil
+            status = "Světlo nepodporuje čtení charakteristiky stavu."
+            return
+        }
+        let generation = connectionGeneration
+        isBusy = true
+        defer { if connectionGeneration == generation { isBusy = false } }
+        do {
+            let packet: [UInt8] = try await withCheckedThrowingContinuation { continuation in
+                statusContinuation = continuation
+                let timeout = DispatchWorkItem { [weak self] in
+                    guard let self, let pending = self.statusContinuation else { return }
+                    self.statusContinuation = nil
+                    self.statusTimeout = nil
+                    self.statusReadTimedOut = true
+                    pending.resume(throwing: BluetoothError.operationTimedOut)
+                }
+                statusTimeout = timeout
+                DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timeout)
+                peripheral.readValue(for: characteristic)
+            }
+            guard connectionGeneration == generation, isAuthenticated else { return }
+            lightState = try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: target, packet: packet)
+            status = "Stav Telink načten; ověř správnost na světle."
+        } catch {
+            guard connectionGeneration == generation else { return }
+            lightState = nil
+            status = "Stav světla nelze načíst: \(error.localizedDescription)"
+        }
+    }
+
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         canScan = central.state == .poweredOn
+        if central.state != .poweredOn { lightState = nil }
         switch central.state {
         case .poweredOn:
             status = "Bluetooth připraveno."
+            startAutoReconnect()
         case .poweredOff:
             isScanning = false
             status = "Bluetooth je vypnutý."
@@ -330,6 +661,28 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         let name = peripheral.name
             ?? advertisementData[CBAdvertisementDataLocalNameKey] as? String
             ?? "Neznámé BLE zařízení"
+        if let pairing = rememberedPairing {
+            guard peripheral.identifier == pairing.peripheralID else { return }
+            central.stopScan()
+            isScanning = false
+            let device = DiscoveredDevice(identifier: peripheral.identifier, peripheral: peripheral,
+                                          name: name, rssi: RSSI.intValue)
+            devices.append(device)
+            autoConnectAttemptInProgress = true
+            Task {
+                defer { autoConnectAttemptInProgress = false }
+                do { try await authenticate(device, pairing: pairing) }
+                catch { scheduleReconnect() }
+            }
+            return
+        }
+        let advertisedServices = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        guard AwoXBLEPairingFilter.accepts(
+            identifier: peripheral.identifier,
+            name: name,
+            advertisedServiceUUIDs: advertisedServices.map(\.uuidString),
+            pairedPeripheralIDs: excludedPeripheralIDs
+        ) else { return }
         let device = DiscoveredDevice(
             identifier: peripheral.identifier,
             peripheral: peripheral,
@@ -370,6 +723,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         failPending(error ?? BluetoothError.disconnected)
         tearDown()
         status = error.map { "BLE odpojeno: \($0.localizedDescription)" } ?? "BLE spojení bylo odpojeno."
+        scheduleReconnect()
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -401,6 +755,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             complete(&characteristicsContinuation, with: .failure(BluetoothError.characteristicsUnavailable))
             return
         }
+        statusCharacteristic = service.characteristics?.first(where: { $0.uuid == statusUUID })
         complete(&characteristicsContinuation, with: .success((auth, command)))
     }
 
@@ -421,6 +776,21 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        if characteristic.uuid == statusUUID {
+            guard let pending = statusContinuation else { return }
+            statusContinuation = nil
+            statusTimeout?.cancel()
+            statusTimeout = nil
+            if let error {
+                pending.resume(throwing: error)
+            } else if let value = characteristic.value {
+                pending.resume(returning: Array(value))
+            } else {
+                pending.resume(throwing: BluetoothError.emptyResponse)
+            }
+            return
+        }
+        guard characteristic.uuid == authUUID else { return }
         if let error {
             complete(&readContinuation, with: .failure(error))
         } else if let value = characteristic.value {
@@ -483,6 +853,12 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     }
 
     private func failPending(_ error: Error) {
+        if let pending = statusContinuation {
+            statusContinuation = nil
+            statusTimeout?.cancel()
+            statusTimeout = nil
+            pending.resume(throwing: error)
+        }
         complete(&connectionContinuation, with: .failure(error))
         complete(&serviceContinuation, with: .failure(error))
         complete(&characteristicsContinuation, with: .failure(error))
@@ -491,6 +867,13 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     }
 
     private func tearDown() {
+        connectionGeneration += 1
+        statusRefreshTask?.cancel()
+        statusRefreshTask = nil
+        statusTimeout?.cancel()
+        statusTimeout = nil
+        statusReadTimedOut = false
+        lightState = nil
         timeoutWorkItem?.cancel()
         timeoutWorkItem = nil
         if let peripheral = selectedPeripheral, peripheral.state != .disconnected {
@@ -504,6 +887,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         selectedPeripheral = nil
         authCharacteristic = nil
         commandCharacteristic = nil
+        statusCharacteristic = nil
         target = nil
         sequence = 0
         lastCommandTime = nil
