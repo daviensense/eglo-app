@@ -180,23 +180,28 @@ is in the background, so immediate reconnection cannot be guaranteed there.
 
 Experimental Telink status readback reads characteristic `1911` after authentication and
 commands. The response is decrypted and its checksum verified; the last read power state
-is reflected by the power icons and the light's controls use the read brightness,
-temperature and colour. The white tab opens by default even if readback indicates another
-mode; selecting a tab does not send a command. A read failure or disconnection makes
-the power state unknown; no successful write is treated as confirmation. Values are
-snapshots, not continuously monitored, and controls retain their last values if readback is
-unavailable. The app does not write to `1911` or subscribe to notifications.
-Compatibility and freshness have not been verified on the intended devices. Connect.Z
-readback is not supported: some models lack the standard notification descriptor required
-for their status responses.
+is reflected by the power controls and the light's settings use the read brightness,
+temperature and colour. Connect.Z readback sends its status query (`0x0A`) and then reads
+characteristic `1911` when the firmware exposes it as readable. The readings are applied
+to the power controls and light settings automatically. Connect.Z responses provide
+power/mode, brightness and either white temperature or colour; the app maps those values
+into the same controls used by Telink. Group settings are prefilled only when all members
+have matching readings. A read failure or disconnection makes the power state unknown; no
+successful write is treated as confirmation. Values are snapshots, not continuously
+monitored, and controls retain their last values if readback is unavailable. The app does
+not subscribe to notifications or write to `1911`. Some Connect.Z models lack the standard
+notification descriptor required for status responses, so readback remains best-effort and
+must be verified on each intended model and firmware.
 
 Create and edit groups under **Importovat světla**. Groups appear in their own Home section.
 Group commands are sent concurrently to currently connected members without waiting for
 unavailable or unpaired members. Reconnection continues independently, and newly reconnected
 members receive subsequent commands; missed commands are not replayed. The app reports
 partial failures, but Bluetooth scheduling and device firmware prevent guaranteeing
-simultaneous reaction or successful delivery. Check the lights after a group action. There
-is no aggregate group state, scene support or Siri integration.
+simultaneous reaction or successful delivery. Check the lights after a group action. The
+group screen shows each member's last readback and fills shared power/settings controls
+only when the members agree. It does not average differing values; there is no scene support
+or Siri integration.
 
 On/Off, brightness, relative white temperature and RGB use the classic Telink and Connect.Z
 packet formats. The single brightness slider uses the selected **Bílé** or **Barevné**
@@ -206,8 +211,8 @@ the other group members, then sends the selected white temperature when a white-
 is needed; if the temperature is unknown, the midpoint (50%) is used. The first white
 adjustment and selecting the white tab reassert white mode; subsequent brightness gestures
 avoid repeating the temperature command while the session's last commanded mode is white.
-Connect.Z does not provide readback, so changes from another controller may not be detected;
-tap **Bílé** before adjusting brightness to reassert white in that case. For groups, the selected brightness
+Connect.Z readback is best-effort, so changes from another controller may not be detected;
+tap **Bílé** before adjusting brightness to reassert white if state is unavailable. For groups, the selected brightness
 mode applies to all members. The slider supports white brightness from 1–100% and colour
 brightness from 10–100%; readback below those limits is shown, but setting such a value
 is rejected. Connect.Z uses the same brightness command for both modes after that

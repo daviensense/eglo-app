@@ -164,6 +164,52 @@ final class AwoxMeshProtocolTests: XCTestCase {
         XCTAssertNil(AwoxMeshProtocol.hue(red: 40, green: 40, blue: 40))
     }
 
+    func testConnectZStatusQueryPacketAndReadback() throws {
+        let target = try AwoxMeshProtocol.makeTarget(
+            service: .zigbee, mac: "11:22:33:44:55:66", meshID: "4660"
+        )
+        let key = Array(UInt8(0)...UInt8(15))
+        XCTAssertEqual(
+            try AwoxMeshProtocol.makeConnectZStatusQueryPacket(key: key),
+            bytes("02ea999f3d2ffaf6e0bd7f112907c7cc37")
+        )
+
+        let readAt = Date(timeIntervalSince1970: 1234)
+        let state = try AwoxMeshProtocol.decodeConnectZStatus(
+            key: key, target: target,
+            packet: bytes("8001e0a8915a722ee8ce6db4aa84d7be59"), readAt: readAt
+        )
+        XCTAssertTrue(state.isOn)
+        XCTAssertEqual(state.mode, 1)
+        XCTAssertEqual(state.mired, 153)
+        XCTAssertEqual(state.whiteBrightness, 100)
+        XCTAssertEqual(state.colorBrightness, 100)
+        XCTAssertEqual(state.whiteTemperature, 0)
+        XCTAssertEqual(state.colorMode, .white)
+        XCTAssertEqual(state.readAt, readAt)
+
+        let colorState = try AwoxMeshProtocol.decodeConnectZStatus(
+            key: key, target: target, packet: bytes("80c4ff872aad0d3ecbb81d073614983d9f")
+        )
+        XCTAssertEqual(colorState.colorMode, .color)
+        XCTAssertEqual(colorState.colorBrightness, 50)
+        XCTAssertEqual(colorState.whiteBrightness, 50)
+        XCTAssertEqual([try XCTUnwrap(colorState.red), try XCTUnwrap(colorState.green),
+                        try XCTUnwrap(colorState.blue)], [0, 255, 255])
+
+        let sequenceState = try AwoxMeshProtocol.decodeConnectZStatus(
+            key: key, target: target, packet: bytes("800004d84f53a44f6eeb7c9317ea68e01efc")
+        )
+        XCTAssertTrue(sequenceState.isOn)
+        XCTAssertEqual(sequenceState.mode, 3)
+        XCTAssertEqual(sequenceState.colorMode, .color)
+
+        XCTAssertThrowsError(try AwoxMeshProtocol.decodeConnectZStatus(
+            key: key, target: target, packet: bytes("0001e0a8915a722ee8ce6db4aa84d7be59")
+        ))
+        XCTAssertThrowsError(try AwoxMeshProtocol.makeConnectZStatusQueryPacket(key: [1, 2]))
+    }
+
     func testColorSpectrumConvertsHueAndSaturationToRGB() throws {
         let vectors: [(Double, Double, [UInt8])] = [
             (0, 1, [255, 0, 0]), (1.0 / 3, 1, [0, 255, 0]),

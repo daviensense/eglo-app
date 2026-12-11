@@ -536,7 +536,7 @@ struct PowerControls: View {
 
 @MainActor
 struct LightSettingsControls: View {
-    let reading: TelinkLightState?
+    let reading: LightReading?
     let send: (LightCommand) -> Void
     let onError: (Error) -> Void
     @State private var mode: LightColorMode = .white
@@ -547,7 +547,7 @@ struct LightSettingsControls: View {
     @State private var isEditing = false
     @State private var needsWhiteSelection = true
 
-    init(reading: TelinkLightState? = nil, send: @escaping (LightCommand) -> Void,
+    init(reading: LightReading? = nil, send: @escaping (LightCommand) -> Void,
          onError: @escaping (Error) -> Void) {
         self.reading = reading
         self.send = send
@@ -636,8 +636,9 @@ struct LightSettingsControls: View {
         }
     }
 
-    private func applyReading(_ reading: TelinkLightState?) {
+    private func applyReading(_ reading: LightReading?) {
         guard let reading, !isEditing else { return }
+        if let colorMode = reading.colorMode { mode = colorMode }
         if let value = reading.brightness(for: mode) {
             brightness = Double(value)
             brightnessIsKnown = true
@@ -767,7 +768,7 @@ private struct WhiteTemperatureControl: View {
 
 @MainActor
 struct ColorSpectrum: View {
-    let reading: TelinkLightState?
+    let reading: LightReading?
     let onEditingChanged: (Bool) -> Void
     let onSetting: (AwoxLightSetting) -> Void
     let onError: (Error) -> Void
@@ -776,7 +777,7 @@ struct ColorSpectrum: View {
     @State private var displayedColor: Color?
     @State private var isDragging = false
 
-    init(reading: TelinkLightState? = nil, onEditingChanged: @escaping (Bool) -> Void = { _ in },
+    init(reading: LightReading? = nil, onEditingChanged: @escaping (Bool) -> Void = { _ in },
          onSetting: @escaping (AwoxLightSetting) -> Void, onError: @escaping (Error) -> Void) {
         self.reading = reading
         self.onEditingChanged = onEditingChanged
@@ -838,12 +839,17 @@ struct ColorSpectrum: View {
         .onChange(of: reading) { applyReading($0) }
     }
 
-    private func applyReading(_ reading: TelinkLightState?) {
+    private func applyReading(_ reading: LightReading?) {
         guard let reading, !isDragging else { return }
-        displayedColor = Color(red: Double(reading.red) / 255,
-                               green: Double(reading.green) / 255,
-                               blue: Double(reading.blue) / 255)
-        if let value = AwoxMeshProtocol.hue(red: reading.red, green: reading.green, blue: reading.blue) {
+        guard let red = reading.red, let green = reading.green, let blue = reading.blue else {
+            displayedColor = nil
+            hueIsDefined = false
+            return
+        }
+        displayedColor = Color(red: Double(red) / 255,
+                               green: Double(green) / 255,
+                               blue: Double(blue) / 255)
+        if let value = AwoxMeshProtocol.hue(red: red, green: green, blue: blue) {
             hue = value
             hueIsDefined = true
         } else {

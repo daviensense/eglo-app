@@ -47,6 +47,21 @@ struct TelinkLightState: Equatable {
         case .color: return colorBrightness
         }
     }
+
+}
+
+struct ConnectZLightState: Equatable {
+    let isOn: Bool
+    let mode: UInt8
+    let colorMode: LightColorMode
+    let whiteBrightness: Int?
+    let whiteTemperature: Int?
+    let colorBrightness: Int?
+    let red: UInt8?
+    let green: UInt8?
+    let blue: UInt8?
+    let mired: Int?
+    let readAt: Date
 }
 
 enum AwoxLightSetting {
@@ -65,6 +80,53 @@ enum LightColorMode: Equatable {
         case .white: return .whiteBrightness(value)
         case .color: return .colorBrightness(value)
         }
+    }
+}
+
+struct LightReading: Equatable {
+    static let unknown = LightReading(isOn: false, colorMode: nil, whiteBrightness: nil,
+                                     whiteTemperature: nil, colorBrightness: nil,
+                                     red: nil, green: nil, blue: nil, readAt: .distantPast)
+
+    let isOn: Bool
+    let colorMode: LightColorMode?
+    let whiteBrightness: Int?
+    let whiteTemperature: Int?
+    let colorBrightness: Int?
+    let red: UInt8?
+    let green: UInt8?
+    let blue: UInt8?
+    let readAt: Date
+
+    func brightness(for mode: LightColorMode) -> Int? {
+        switch mode {
+        case .white: return whiteBrightness
+        case .color: return colorBrightness
+        }
+    }
+
+    func hasSameSettings(as other: LightReading) -> Bool {
+        colorMode == other.colorMode &&
+            whiteBrightness == other.whiteBrightness &&
+            whiteTemperature == other.whiteTemperature &&
+            colorBrightness == other.colorBrightness &&
+            red == other.red && green == other.green && blue == other.blue
+    }
+}
+
+extension TelinkLightState {
+    var reading: LightReading {
+        LightReading(isOn: isOn, colorMode: colorMode, whiteBrightness: whiteBrightness,
+                     whiteTemperature: whiteTemperature, colorBrightness: colorBrightness,
+                     red: red, green: green, blue: blue, readAt: readAt)
+    }
+}
+
+extension ConnectZLightState {
+    var reading: LightReading {
+        LightReading(isOn: isOn, colorMode: colorMode, whiteBrightness: whiteBrightness,
+                     whiteTemperature: whiteTemperature, colorBrightness: colorBrightness,
+                     red: red, green: green, blue: blue, readAt: readAt)
     }
 }
 
@@ -219,6 +281,66 @@ enum AwoxMeshProtocol {
         )
     }
 
+    static func makeConnectZStatusQueryPacket(key: [UInt8]) throws -> [UInt8] {
+        guard key.count == 16 else {
+            throw ProtocolError.invalid("Chybí platný session klíč.")
+        }
+        let body: [UInt8] = [3, 0x0a, 0xff, 0xff]
+        var block = [UInt8](repeating: 0, count: 16)
+        block[0] = crc8(body)
+        block.replaceSubrange(1..<(body.count + 1), with: body)
+        return [0x02] + (try encryptBlock(key: key, block: block))
+    }
+
+    static func decodeConnectZStatus(
+        key: [UInt8], target: AwoxTarget, packet: [UInt8], readAt: Date = Date()
+    ) throws -> ConnectZLightState {
+        guard target.service == .zigbee, key.count == 16, packet.count >= 17,
+              packet[0] == 0x80 || packet[0] == 0x82 else {
+            throw ProtocolError.invalid("Odpověď stavu nemá očekávaný formát Connect.Z.")
+        }
+        let block = try decryptBlock(key: key, block: Array(packet[1..<17]))
+        let meshID = UInt16(block[1]) << 8 | UInt16(block[0])
+        guard meshID == target.meshID else {
+            throw ProtocolError.invalid("Odpověď stavu patří jinému mesh zařízení.")
+        }
+        let mode = block[12]
+        let isColor = mode & 0x02 != 0
+        let rawBrightness = Int(block[13])
+        let brightness = (2...254).contains(rawBrightness)
+            ? Int((Double(rawBrightness - 2) * 100 / 252).rounded()) : nil
+        let rawMired = Int(block[14]) | (Int(block[15]) << 8)
+        let mired = !isColor && (153...454).contains(rawMired) ? rawMired : nil
+        let whiteTemperature = mired.map {
+            Int((Double($0 - 153) * 100 / 301).rounded())
+        }
+        let rgb: (UInt8, UInt8, UInt8)?
+        if isColor {
+            guard case .rgb(let red, let green, let blue) = try color(
+                hue: Double(block[14]) / 254,
+                saturation: Double(block[15]) / 254
+            ) else {
+                throw ProtocolError.invalid("Odpověď Connect.Z obsahuje neplatnou barvu.")
+            }
+            rgb = (red, green, blue)
+        } else {
+            rgb = nil
+        }
+        return ConnectZLightState(
+            isOn: mode & 1 == 1,
+            mode: mode,
+            colorMode: isColor ? .color : .white,
+            whiteBrightness: brightness,
+            whiteTemperature: whiteTemperature,
+            colorBrightness: brightness,
+            red: rgb?.0,
+            green: rgb?.1,
+            blue: rgb?.2,
+            mired: mired,
+            readAt: readAt
+        )
+    }
+
     static func makeSettingPacket(
         key: [UInt8],
         target: AwoxTarget,
@@ -360,6 +482,16 @@ enum AwoxMeshProtocol {
     }
 
     private static func encryptBlock(key: [UInt8], block: [UInt8]) throws -> [UInt8] {
+        try cryptBlock(operation: CCOperation(kCCEncrypt), key: key, block: block)
+    }
+
+    private static func decryptBlock(key: [UInt8], block: [UInt8]) throws -> [UInt8] {
+        try cryptBlock(operation: CCOperation(kCCDecrypt), key: key, block: block)
+    }
+
+    private static func cryptBlock(
+        operation: CCOperation, key: [UInt8], block: [UInt8]
+    ) throws -> [UInt8] {
         guard key.count == 16, block.count == 16 else {
             throw ProtocolError.invalid("AES vyžaduje blok a klíč o délce 16 bajtů.")
         }
@@ -379,9 +511,9 @@ enum AwoxMeshProtocol {
             reversedBlock.withUnsafeBytes { inputBytes in
                 output.withUnsafeMutableBytes { outputBytes in
                     CCCrypt(
-                        CCOperation(kCCEncrypt),
+                        operation,
                         CCAlgorithm(kCCAlgorithmAES),
-                        CCOptions(kCCOptionPKCS7Padding | kCCOptionECBMode),
+                        CCOptions(kCCOptionECBMode),
                         keyBytes.baseAddress,
                         kCCKeySizeAES128,
                         nil,
@@ -394,7 +526,7 @@ enum AwoxMeshProtocol {
                 }
             }
         }
-        guard status == kCCSuccess, outputLength >= 16 else {
+        guard status == kCCSuccess, outputLength == 16 else {
             throw ProtocolError.crypto(status)
         }
         return Array(output.prefix(16).reversed())
@@ -409,7 +541,7 @@ enum AwoxMeshProtocol {
             case .invalid(let message):
                 message
             case .crypto(let status):
-                "Šifrování mesh příkazu selhalo (CommonCrypto \(status))."
+                "Kryptografická operace mesh protokolu selhala (CommonCrypto \(status))."
             }
         }
     }

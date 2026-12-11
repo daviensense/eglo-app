@@ -80,7 +80,7 @@ struct ContentView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
-                    Text("Stav Telink se čte experimentálně. Connect.Z zatím čtení stavu nepodporuje.")
+                    Text("Čtení stavu je experimentální a závisí na modelu a firmwaru; Connect.Z nemusí zpřístupnit stav přes BLE.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -139,7 +139,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            PowerControls(name: light.title, currentState: sessions.lightReadings[light.id]?.isOn) { on in
+            PowerControls(name: light.title, currentState: sessions.powerState(for: light.id)) { on in
                 sendPower(on, to: [light.id])
             }
         }
@@ -148,8 +148,8 @@ struct ContentView: View {
     }
 
     private func lightStateLabel(_ light: ImportedLight) -> String {
-        guard let reading = sessions.lightReadings[light.id] else { return "Stav neznámý" }
-        return reading.isOn ? "Naposledy: zapnuto" : "Naposledy: vypnuto"
+        guard let isOn = sessions.powerState(for: light.id) else { return "Stav neznámý" }
+        return isOn ? "Naposledy: zapnuto" : "Naposledy: vypnuto"
     }
 
     private func groupTile(_ group: LightGroup) -> some View {
@@ -213,10 +213,21 @@ private struct LightControlView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(sessions.scanner(for: light.id)?.isAuthenticated == true ? "Připojeno" : "Nepřipojeno")
                             .font(.caption2).foregroundStyle(.secondary)
-                        PowerControls(name: light.title, currentState: sessions.lightReadings[light.id]?.isOn) {
+                        PowerControls(name: light.title, currentState: sessions.powerState(for: light.id)) {
                             send(.power($0))
                         }
                     }
+                }
+                HStack {
+                    Text(lightStateDescription)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Načíst stav") {
+                        Task { await sessions.refreshLightState(for: light.id) }
+                    }
+                    .disabled(sessions.scanner(for: light.id)?.isAuthenticated != true ||
+                              sessions.scanner(for: light.id)?.isBusy == true)
                 }
                 LightSettingsControls(reading: sessions.lightReadings[light.id],
                                       send: send, onError: { error = $0.localizedDescription })
@@ -236,6 +247,14 @@ private struct LightControlView: View {
         } message: {
             Text(error ?? "")
         }
+    }
+
+    private var lightStateDescription: String {
+        guard let isOn = sessions.powerState(for: light.id) else {
+            return sessions.scanner(for: light.id)?.isAuthenticated == true
+                ? (sessions.lightStatuses[light.id] ?? "Stav neznámý") : "Nepřipojeno"
+        }
+        return isOn ? "Stav: zapnuto" : "Stav: vypnuto"
     }
 
     private func send(_ command: LightCommand) {
