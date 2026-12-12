@@ -120,7 +120,11 @@ final class AwoxMeshProtocolTests: XCTestCase {
             service: .mesh, mac: "11:22:33:44:55:66", meshID: "4660"
         )
         let key = Array(UInt8(0)...UInt8(15))
-        let packet = bytes("0102030004f558e95f6f9dc4983a353c11d457d6")
+        XCTAssertEqual(
+            try AwoxMeshProtocol.makeTelinkStatusQueryPacket(key: key, target: target, sequence: 0x030201),
+            bytes("010203934802661c69cbdef0debc630574f13609")
+        )
+        let packet = bytes("0102030004644b353f6ea9c5983a353c11d457c4")
         let time = Date(timeIntervalSince1970: 1234)
         let state = try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: target, packet: packet, readAt: time)
         XCTAssertTrue(state.isOn)
@@ -133,10 +137,22 @@ final class AwoxMeshProtocolTests: XCTestCase {
         XCTAssertEqual(state.colorMode, .color)
         XCTAssertEqual(state.brightness(for: .white), 50)
         XCTAssertEqual(state.brightness(for: .color), 45)
-        let offPacket = bytes("0102030004ad1be95f6f9dc49b7a4a1103e001d6")
-        let offState = try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: target, packet: offPacket)
-        XCTAssertFalse(offState.isOn)
-        XCTAssertNil(offState.colorMode)
+        let report = try AwoxMeshProtocol.decodeTelinkStatus(
+            key: key, target: target, packet: bytes("0102033412220971f7b5df50d31c0fccfe9eb757")
+        )
+        XCTAssertTrue(report.isOn)
+        XCTAssertEqual(report.whiteBrightness, 50)
+        XCTAssertEqual([report.red, report.green, report.blue], [0x12, 0x34, 0x56])
+        let otherTarget = try AwoxMeshProtocol.makeTarget(
+            service: .mesh, mac: "11:22:33:44:55:66", meshID: "4661"
+        )
+        XCTAssertThrowsError(try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: otherTarget, packet: packet))
+        XCTAssertThrowsError(try AwoxMeshProtocol.decodeTelinkStatus(
+            key: key, target: target, packet: bytes("0102030004d869353f6ea9c4983a353c11d457c4")
+        ))
+        XCTAssertThrowsError(try AwoxMeshProtocol.decodeTelinkStatus(
+            key: key, target: target, packet: bytes("0102030004f558e95f6f9dc4983a353c11d457d6")
+        ))
 
         var corrupted = packet
         corrupted[12] ^= 1
@@ -208,6 +224,13 @@ final class AwoxMeshProtocolTests: XCTestCase {
             key: key, target: target, packet: bytes("0001e0a8915a722ee8ce6db4aa84d7be59")
         ))
         XCTAssertThrowsError(try AwoxMeshProtocol.makeConnectZStatusQueryPacket(key: [1, 2]))
+        XCTAssertEqual(
+            try AwoxMeshProtocol.makeConnectZStatusQueryPacket(key: key, meshID: target.meshID),
+            bytes("029ae3ef3ac0e4a808939c49300a300668")
+        )
+        XCTAssertThrowsError(try AwoxMeshProtocol.decodeConnectZStatus(
+            key: key, target: target, packet: bytes("8001e0a8915a722ee8ce6db4aa84d7be5900ff")
+        ))
     }
 
     func testColorSpectrumConvertsHueAndSaturationToRGB() throws {

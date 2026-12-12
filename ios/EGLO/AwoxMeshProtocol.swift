@@ -246,7 +246,7 @@ enum AwoxMeshProtocol {
         key: [UInt8], target: AwoxTarget, packet: [UInt8], readAt: Date = Date()
     ) throws -> TelinkLightState {
         guard target.service == .mesh, key.count == 16, target.mac.count == 6,
-              packet.count == 20, packet[3] == 0 else {
+              packet.count == 20 else {
             throw ProtocolError.invalid("Odpověď stavu nemá očekávaný formát Telink.")
         }
         let nonce = Array(target.mac.reversed().prefix(3)) + Array(packet.prefix(5))
@@ -264,28 +264,50 @@ enum AwoxMeshProtocol {
         guard packet[5] == check[0], packet[6] == check[1] else {
             throw ProtocolError.invalid("Kontrolní součet odpovědi stavu nesouhlasí.")
         }
-        let mode = payload[5]
-        guard mode < 40 else {
-            throw ProtocolError.invalid("Světlo vrátilo nerozpoznaný režim.")
+        let address: UInt16
+        let offset: Int
+        switch payload[0] {
+        case 0xdb:
+            address = UInt16(packet[3]) | UInt16(packet[4]) << 8
+            offset = 3
+        case 0xdc:
+            address = UInt16(payload[3]) | UInt16(payload[12]) << 8
+            offset = 5
+        default:
+            throw ProtocolError.invalid("Odpověď Telink není stav světla.")
         }
-        let white = payload[6]
-        let temperature = payload[7]
-        let color = payload[8]
+        guard address == target.meshID else {
+            throw ProtocolError.invalid("Odpověď stavu patří jinému mesh zařízení.")
+        }
+        if payload[0] == 0xdc && payload[4] == 0 {
+            throw ProtocolError.offline
+        }
+        let mode = payload[offset]
+        let white = payload[offset + 1]
+        let temperature = payload[offset + 2]
+        let color = payload[offset + 3]
         return TelinkLightState(
             isOn: mode & 1 == 1,
             mode: mode,
             whiteBrightness: white <= 127 ? Int((Double(white) * 100 / 127).rounded()) : nil,
             whiteTemperature: temperature <= 127 ? Int((Double(temperature) * 100 / 127).rounded()) : nil,
             colorBrightness: color <= 100 ? Int(color) : nil,
-            red: payload[9], green: payload[10], blue: payload[11], readAt: readAt
+            red: payload[offset + 4], green: payload[offset + 5], blue: payload[offset + 6], readAt: readAt
         )
     }
 
-    static func makeConnectZStatusQueryPacket(key: [UInt8]) throws -> [UInt8] {
+    static func makeTelinkStatusQueryPacket(key: [UInt8], target: AwoxTarget, sequence: UInt32) throws -> [UInt8] {
+        guard target.service == .mesh else {
+            throw ProtocolError.invalid("Dotaz na stav vyžaduje Telink.")
+        }
+        return try makeClassicPacket(key: key, target: target, opcode: 0xda, data: [16], sequence: sequence)
+    }
+
+    static func makeConnectZStatusQueryPacket(key: [UInt8], meshID: UInt16 = 0xffff) throws -> [UInt8] {
         guard key.count == 16 else {
             throw ProtocolError.invalid("Chybí platný session klíč.")
         }
-        let body: [UInt8] = [3, 0x0a, 0xff, 0xff]
+        let body: [UInt8] = [3, 0x0a, UInt8(meshID & 0xff), UInt8(meshID >> 8)]
         var block = [UInt8](repeating: 0, count: 16)
         block[0] = crc8(body)
         block.replaceSubrange(1..<(body.count + 1), with: body)
@@ -295,7 +317,7 @@ enum AwoxMeshProtocol {
     static func decodeConnectZStatus(
         key: [UInt8], target: AwoxTarget, packet: [UInt8], readAt: Date = Date()
     ) throws -> ConnectZLightState {
-        guard target.service == .zigbee, key.count == 16, packet.count >= 17,
+        guard target.service == .zigbee, key.count == 16, (packet.count == 17 || packet.count == 18),
               packet[0] == 0x80 || packet[0] == 0x82 else {
             throw ProtocolError.invalid("Odpověď stavu nemá očekávaný formát Connect.Z.")
         }
@@ -537,6 +559,7 @@ enum AwoxMeshProtocol {
     enum ProtocolError: LocalizedError {
         case invalid(String)
         case crypto(CCCryptorStatus)
+        case offline
 
         var errorDescription: String? {
             switch self {
@@ -544,6 +567,8 @@ enum AwoxMeshProtocol {
                 message
             case .crypto(let status):
                 "Kryptografická operace mesh protokolu selhala (CommonCrypto \(status))."
+            case .offline:
+                "Světlo je v mesh odpovědi nedostupné."
             }
         }
     }

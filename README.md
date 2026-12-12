@@ -187,20 +187,28 @@ disconnect. On returning to the foreground it reconnects remembered lights; a pa
 progress must be started again. A competing app may still hold a lamp's connection, so
 reconnection is not guaranteed until that app releases it.
 
-Experimental Telink status readback reads characteristic `1911` after authentication and
-commands. The response is decrypted and its checksum verified; the last read power state
-is reflected by the power controls and the light's settings use the read brightness,
-temperature and colour. Connect.Z readback sends its status query (`0x0A`) and then reads
-characteristic `1911` when the firmware exposes it as readable. The readings are applied
-to the power controls and light settings automatically. Connect.Z responses provide
+Experimental status readback requests a fresh snapshot after authentication and commands.
+The app subscribes to characteristic `1911` when it advertises notifications and has a
+standard CCCD. Telink also enables its status characteristic with `0x01` and sends a
+targeted `0xDA` query; if notifications are unavailable but `1911` is readable it tries
+a direct read. Telink `0xDB` and `0xDC` replies are decrypted, checked and matched to
+the requested mesh address. Connect.Z sends a targeted `0x0A` query and receives its
+response via notifications rather than assuming a characteristic read is the response.
+The readings are applied to the power controls and light settings automatically. Connect.Z responses provide
 power/mode, brightness and either white temperature or colour; the app maps those values
 into the same controls used by Telink. Group settings are prefilled only when all members
 have matching readings. A read failure or disconnection makes the power state unknown; no
-successful write is treated as confirmation. Values are snapshots, not continuously
-monitored, and controls retain their last values if readback is unavailable. The app does
-not subscribe to notifications or write to `1911`. Some Connect.Z models lack the standard
-notification descriptor required for status responses, so readback remains best-effort and
-must be verified on each intended model and firmware.
+successful write is treated as confirmation. Notifications can update a snapshot, but the
+app does not poll continuously; controls retain their last values if readback is unavailable. Some Connect.Z
+models lack the standard notification descriptor; Core Bluetooth does not expose the
+low-level notification registration used by Linux gatttool. For those models the app reports
+readback as unavailable rather than treating a write or an unrelated read as confirmation.
+Even on other models, readback must be verified on the intended iPhone and firmware.
+
+Readback behavior is based on [AwoX Telink status handling](https://github.com/fsaris/home-assistant-awox/blob/main/custom_components/awox/awoxmeshlight/__init__.py),
+the [ESPHome Telink implementation](https://github.com/fsaris/EspHome-AwoX-BLE-mesh-hub/blob/main/components/awox_mesh/mesh_connection.cpp),
+and [Connect.Z observations of the vendor app](https://github.com/paul-schoettl/awox-mesh/blob/main/docs/protocol.md).
+The original app itself is not included in this repository.
 
 Create and edit groups under **Importovat světla**. Groups appear in their own Home section.
 Group commands are sent concurrently to currently connected members without waiting for
