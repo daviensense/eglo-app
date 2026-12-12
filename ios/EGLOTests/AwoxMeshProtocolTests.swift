@@ -124,6 +124,12 @@ final class AwoxMeshProtocolTests: XCTestCase {
             try AwoxMeshProtocol.makeTelinkStatusQueryPacket(key: key, target: target, sequence: 0x030201),
             bytes("010203934802661c69cbdef0debc630574f13609")
         )
+        XCTAssertEqual(
+            try AwoxMeshProtocol.makeTelinkStatusQueryPacket(
+                key: key, target: target, sequence: 0x030201, destination: 0xffff
+            ),
+            bytes("010203800ac98b1c69cbdef0debc630574f13609")
+        )
         let packet = bytes("0102030004644b353f6ea9c5983a353c11d457c4")
         let time = Date(timeIntervalSince1970: 1234)
         let state = try AwoxMeshProtocol.decodeTelinkStatus(key: key, target: target, packet: packet, readAt: time)
@@ -228,9 +234,10 @@ final class AwoxMeshProtocolTests: XCTestCase {
             try AwoxMeshProtocol.makeConnectZStatusQueryPacket(key: key, meshID: target.meshID),
             bytes("029ae3ef3ac0e4a808939c49300a300668")
         )
-        XCTAssertThrowsError(try AwoxMeshProtocol.decodeConnectZStatus(
-            key: key, target: target, packet: bytes("8001e0a8915a722ee8ce6db4aa84d7be5900ff")
-        ))
+        let longer = try AwoxMeshProtocol.decodeConnectZStatus(
+            key: key, target: target, packet: bytes("8001e0a8915a722ee8ce6db4aa84d7be5900ff"), readAt: readAt
+        )
+        XCTAssertEqual(longer, state)
     }
 
     func testColorSpectrumConvertsHueAndSaturationToRGB() throws {

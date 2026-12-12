@@ -241,6 +241,27 @@ private struct LightControlView: View {
                 }
                 LightSettingsControls(reading: sessions.lightReadings[light.id],
                                       send: send, onError: { error = $0.localizedDescription })
+                DisclosureGroup("Diagnostika stavu") {
+                    let log = sessions.statusLogs[light.id] ?? []
+                    VStack(alignment: .leading, spacing: 6) {
+                        if log.isEmpty {
+                            Text("Zatím žádné záznamy.")
+                        } else {
+                            ForEach(Array(log.enumerated()), id: \.offset) { entry in
+                                Text(entry.element).textSelection(.enabled)
+                            }
+                            Button("Kopírovat diagnostiku") {
+                                UIPasteboard.general.string = log.joined(separator: "\n")
+                            }
+                            .padding(.top, 4)
+                        }
+                    }
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6)
+                }
+                .font(.caption)
             }
             .padding(.horizontal, 20)
             .padding(.top, 16)

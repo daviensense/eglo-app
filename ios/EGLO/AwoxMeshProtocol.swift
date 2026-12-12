@@ -245,23 +245,11 @@ enum AwoxMeshProtocol {
     static func decodeTelinkStatus(
         key: [UInt8], target: AwoxTarget, packet: [UInt8], readAt: Date = Date()
     ) throws -> TelinkLightState {
-        guard target.service == .mesh, key.count == 16, target.mac.count == 6,
-              packet.count == 20 else {
+        guard target.service == .mesh, key.count == 16, target.mac.count == 6 else {
             throw ProtocolError.invalid("Odpověď stavu nemá očekávaný formát Telink.")
         }
-        let nonce = Array(target.mac.reversed().prefix(3)) + Array(packet.prefix(5))
-        var counter = [UInt8](repeating: 0, count: 16)
-        counter.replaceSubrange(1..<9, with: nonce)
-        let stream = try encryptBlock(key: key, block: counter)
-        let payload = zip(packet[7...], stream).map { $0.0 ^ $0.1 }
-
-        var checkBase = [UInt8](repeating: 0, count: 16)
-        checkBase.replaceSubrange(0..<8, with: nonce)
-        checkBase[8] = UInt8(payload.count)
-        var checkInput = try encryptBlock(key: key, block: checkBase)
-        for index in payload.indices { checkInput[index] ^= payload[index] }
-        let check = try encryptBlock(key: key, block: checkInput)
-        guard packet[5] == check[0], packet[6] == check[1] else {
+        let (payload, checksumValid) = try decryptTelinkPayload(key: key, target: target, packet: packet)
+        guard checksumValid else {
             throw ProtocolError.invalid("Kontrolní součet odpovědi stavu nesouhlasí.")
         }
         let address: UInt16
@@ -277,7 +265,7 @@ enum AwoxMeshProtocol {
             throw ProtocolError.invalid("Odpověď Telink není stav světla.")
         }
         guard address == target.meshID else {
-            throw ProtocolError.invalid("Odpověď stavu patří jinému mesh zařízení.")
+            throw ProtocolError.otherDevice(address)
         }
         if payload[0] == 0xdc && payload[4] == 0 {
             throw ProtocolError.offline
@@ -296,11 +284,57 @@ enum AwoxMeshProtocol {
         )
     }
 
-    static func makeTelinkStatusQueryPacket(key: [UInt8], target: AwoxTarget, sequence: UInt32) throws -> [UInt8] {
+    /// Decrypts a 20-byte Telink notification without interpreting it.
+    static func decryptTelinkPayload(
+        key: [UInt8], target: AwoxTarget, packet: [UInt8]
+    ) throws -> (payload: [UInt8], checksumValid: Bool) {
+        guard key.count == 16, target.mac.count == 6, packet.count == 20 else {
+            throw ProtocolError.invalid("Odpověď stavu nemá očekávaný formát Telink (\(packet.count) B).")
+        }
+        let nonce = Array(target.mac.reversed().prefix(3)) + Array(packet.prefix(5))
+        var counter = [UInt8](repeating: 0, count: 16)
+        counter.replaceSubrange(1..<9, with: nonce)
+        let stream = try encryptBlock(key: key, block: counter)
+        let payload = zip(packet[7...], stream).map { $0.0 ^ $0.1 }
+
+        var checkBase = [UInt8](repeating: 0, count: 16)
+        checkBase.replaceSubrange(0..<8, with: nonce)
+        checkBase[8] = UInt8(payload.count)
+        var checkInput = try encryptBlock(key: key, block: checkBase)
+        for index in payload.indices { checkInput[index] ^= payload[index] }
+        let check = try encryptBlock(key: key, block: checkInput)
+        return (payload, packet[5] == check[0] && packet[6] == check[1])
+    }
+
+    /// Without a destination the query goes to the target; ESPHome's AwoX hub uses broadcast 0xFFFF.
+    static func makeTelinkStatusQueryPacket(
+        key: [UInt8], target: AwoxTarget, sequence: UInt32, destination: UInt16? = nil
+    ) throws -> [UInt8] {
         guard target.service == .mesh else {
             throw ProtocolError.invalid("Dotaz na stav vyžaduje Telink.")
         }
-        return try makeClassicPacket(key: key, target: target, opcode: 0xda, data: [16], sequence: sequence)
+        let addressed = AwoxTarget(service: target.service, mac: target.mac, meshID: destination ?? target.meshID)
+        return try makeClassicPacket(key: key, target: addressed, opcode: 0xda, data: [16], sequence: sequence)
+    }
+
+    /// Hex dump of a status packet after decryption, for on-device diagnostics.
+    static func describeStatusPacket(key: [UInt8], target: AwoxTarget, packet: [UInt8]) -> String {
+        let raw = hex(packet)
+        do {
+            if target.service == .mesh {
+                let (payload, valid) = try decryptTelinkPayload(key: key, target: target, packet: packet)
+                return "raw \(raw) | dešifr. \(hex(payload)) | MIC \(valid ? "OK" : "chyba")"
+            }
+            guard packet.count >= 17 else { return "raw \(raw)" }
+            let block = try decryptBlock(key: key, block: Array(packet[1..<17]))
+            return "raw \(raw) | dešifr. \(hex(block))"
+        } catch {
+            return "raw \(raw)"
+        }
+    }
+
+    static func hex(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     static func makeConnectZStatusQueryPacket(key: [UInt8], meshID: UInt16 = 0xffff) throws -> [UInt8] {
@@ -317,16 +351,23 @@ enum AwoxMeshProtocol {
     static func decodeConnectZStatus(
         key: [UInt8], target: AwoxTarget, packet: [UInt8], readAt: Date = Date()
     ) throws -> ConnectZLightState {
-        guard target.service == .zigbee, key.count == 16, (packet.count == 17 || packet.count == 18),
+        guard target.service == .zigbee, key.count == 16, packet.count >= 17,
               packet[0] == 0x80 || packet[0] == 0x82 else {
-            throw ProtocolError.invalid("Odpověď stavu nemá očekávaný formát Connect.Z.")
+            throw ProtocolError.invalid("Odpověď stavu nemá očekávaný formát Connect.Z (\(packet.count) B).")
         }
-        let blockStart = packet.count == 18 ? 2 : 1
-        // Sequence-bearing replies include one byte before the encrypted block.
-        let block = try decryptBlock(key: key, block: Array(packet[blockStart..<(blockStart + 16)]))
-        let meshID = UInt16(block[1]) << 8 | UInt16(block[0])
+        var block = try decryptBlock(key: key, block: Array(packet[1..<17]))
+        var meshID = UInt16(block[1]) << 8 | UInt16(block[0])
+        if meshID != target.meshID, packet.count >= 18 {
+            // Tolerate one extra header byte before the encrypted block.
+            let shifted = try decryptBlock(key: key, block: Array(packet[2..<18]))
+            let shiftedID = UInt16(shifted[1]) << 8 | UInt16(shifted[0])
+            if shiftedID == target.meshID {
+                block = shifted
+                meshID = shiftedID
+            }
+        }
         guard meshID == target.meshID else {
-            throw ProtocolError.invalid("Odpověď stavu patří jinému mesh zařízení.")
+            throw ProtocolError.otherDevice(meshID)
         }
         let mode = block[12]
         let isColor = mode & 0x02 != 0
@@ -560,6 +601,7 @@ enum AwoxMeshProtocol {
         case invalid(String)
         case crypto(CCCryptorStatus)
         case offline
+        case otherDevice(UInt16)
 
         var errorDescription: String? {
             switch self {
@@ -569,6 +611,8 @@ enum AwoxMeshProtocol {
                 "Kryptografická operace mesh protokolu selhala (CommonCrypto \(status))."
             case .offline:
                 "Světlo je v mesh odpovědi nedostupné."
+            case .otherDevice(let address):
+                "Odpověď stavu patří jinému mesh zařízení (adresa \(address))."
             }
         }
     }

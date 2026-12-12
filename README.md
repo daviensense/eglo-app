@@ -188,12 +188,14 @@ progress must be started again. A competing app may still hold a lamp's connecti
 reconnection is not guaranteed until that app releases it.
 
 Experimental status readback requests a fresh snapshot after authentication and commands.
-The app subscribes to characteristic `1911` when it advertises notifications and has a
-standard CCCD. Telink also enables its status characteristic with `0x01` and sends a
-targeted `0xDA` query; if notifications are unavailable but `1911` is readable it tries
-a direct read. Telink `0xDB` and `0xDC` replies are decrypted, checked and matched to
-the requested mesh address. Connect.Z sends a targeted `0x0A` query and receives its
-response via notifications rather than assuming a characteristic read is the response.
+Like the Telink iOS SDK, the app subscribes to characteristic `1911` as soon as it is
+discovered (when it advertises notifications). After login and before every status query it
+writes `0x01` to `1911`, as the Telink SDK and the Connect.Z reference client do. Telink
+then sends a broadcast `0xDA` query; `0xDB` and `0xDC` replies are decrypted, checked and
+matched to the light's mesh address. Connect.Z sends a broadcast `0x0A` query and decodes
+`0x80`/`0x82` notifications. Reports from other mesh devices are ignored. If no notification
+arrives within three seconds and `1911` is readable, the app reads it directly once.
+Commands can be sent while the app waits for a reply.
 The readings are applied to the power controls and light settings automatically. Connect.Z responses provide
 power/mode, brightness and either white temperature or colour; the app maps those values
 into the same controls used by Telink. Group settings are prefilled only when all members
@@ -204,6 +206,12 @@ models lack the standard notification descriptor; Core Bluetooth does not expose
 low-level notification registration used by Linux gatttool. For those models the app reports
 readback as unavailable rather than treating a write or an unrelated read as confirmation.
 Even on other models, readback must be verified on the intended iPhone and firmware.
+
+Each light screen has a collapsible **Diagnostika stavu** section listing the last 40
+status events: `1911` properties, CCCD presence, notification subscription result, sent
+queries and every received status packet. Undecodable packets include their raw bytes and
+the decrypted payload (light state only; no session key or credentials). Use
+**Kopírovat diagnostiku** to share the log when readback fails.
 
 Readback behavior is based on [AwoX Telink status handling](https://github.com/fsaris/home-assistant-awox/blob/main/custom_components/awox/awoxmeshlight/__init__.py),
 the [ESPHome Telink implementation](https://github.com/fsaris/EspHome-AwoX-BLE-mesh-hub/blob/main/components/awox_mesh/mesh_connection.cpp),

@@ -169,8 +169,10 @@ final class LightSessionManager: ObservableObject {
     @Published private(set) var status = ""
     @Published private(set) var lightStatuses: [String: String] = [:]
     @Published private(set) var lightReadings: [String: LightReading] = [:]
+    @Published private(set) var statusLogs: [String: [String]] = [:]
     private var scannerSubscriptions: [String: AnyCancellable] = [:]
     private var readingSubscriptions: [String: AnyCancellable] = [:]
+    private var logSubscriptions: [String: AnyCancellable] = [:]
     private var isInBackground = false
 
     func setInBackground(_ background: Bool) {
@@ -193,8 +195,10 @@ final class LightSessionManager: ObservableObject {
             scanners.removeValue(forKey: lightID)
             scannerSubscriptions.removeValue(forKey: lightID)
             readingSubscriptions.removeValue(forKey: lightID)
+            logSubscriptions.removeValue(forKey: lightID)
             lightStatuses.removeValue(forKey: lightID)
             lightReadings.removeValue(forKey: lightID)
+            statusLogs.removeValue(forKey: lightID)
         }
 
         for light in library.lights {
@@ -220,6 +224,11 @@ final class LightSessionManager: ObservableObject {
                     .receive(on: DispatchQueue.main)
                     .sink { [weak self] value in
                         self?.lightReadings[light.id] = value
+                    }
+                logSubscriptions[light.id] = scanner.$statusLog
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] value in
+                        self?.statusLogs[light.id] = value
                     }
             }
             scanner.remember(pairing)
@@ -298,6 +307,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     @Published private(set) var isBusy = false
     @Published private(set) var isAuthenticated = false
     @Published private(set) var lightReading: LightReading?
+    @Published private(set) var statusLog: [String] = []
     private(set) var commandedColorMode: LightColorMode?
 
     private let awoxService = CBUUID(string: "00010203-0405-0607-0809-0a0b0c0d1910")
@@ -327,14 +337,8 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     private var writeContinuation: CheckedContinuation<Void, Error>?
     private var readContinuation: CheckedContinuation<[UInt8], Error>?
     private var statusContinuation: CheckedContinuation<[UInt8], Error>?
-    private var descriptorContinuation: CheckedContinuation<Bool, Error>?
-    private var notificationContinuation: CheckedContinuation<Void, Error>?
-    private var statusNotificationsReady: Bool?
-    private var statusResponseTimeout: DispatchWorkItem?
-    private var statusSetupTimeout: DispatchWorkItem?
-    private var statusSetupTimedOut = false
+    private var statusReadingsReceived = 0
     private var statusTimeout: DispatchWorkItem?
-    private var statusReadTimedOut = false
     private var statusRefreshTask: Task<Void, Never>?
     private var connectionGeneration = 0
     private var timeoutWorkItem: DispatchWorkItem?
@@ -609,6 +613,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             sequence = UInt32.random(in: 1...0x00ff_fffe)
             lastCommandTime = nil
             isAuthenticated = true
+            logStatus("Přihlášeno: \(destination.service.title), mesh ID \(destination.meshID)")
             status = "Přihlášení přijato. Načítám stav světla…"
             scheduleStatusRead()
         } catch {
@@ -661,8 +666,6 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         let generation = connectionGeneration
         lightReading = nil
         statusRefreshTask?.cancel()
-        statusResponseTimeout?.cancel()
-        statusResponseTimeout = nil
         isBusy = true
         defer { if connectionGeneration == generation { isBusy = false } }
         do {
@@ -682,7 +685,6 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
                 throw BluetoothError.appInBackground
             }
             lastCommandTime = Date()
-            lightReading = nil
             let writeStatus = acknowledged ? "BLE zápis dokončen" : "odesláno bez BLE potvrzení"
             status = "\(label): \(writeStatus). Reakci zkontroluj pohledem."
             scheduleStatusRead()
@@ -733,17 +735,10 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             status = "Stav nelze načíst během jiné Bluetooth operace."
             return
         }
-        guard !statusReadTimedOut else {
-            status = "Čtení stavu vypršelo; další pokus je možný po opětovném připojení."
-            return
-        }
-        guard !statusSetupTimedOut else {
-            status = "Nastavení notifikací vypršelo; další pokus je možný po opětovném připojení."
-            return
-        }
         guard let characteristic = statusCharacteristic else {
             lightReading = nil
             status = "Světlo nemá charakteristiku stavu 1911."
+            logStatus("1911 nenalezena; stav nelze číst.")
             return
         }
         guard let commandCharacteristic else {
@@ -751,91 +746,90 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             return
         }
         let generation = connectionGeneration
+        let receivedBefore = statusReadingsReceived
         isBusy = true
-        defer { if connectionGeneration == generation { isBusy = false } }
+        var holdsBusy = true
+        defer { if holdsBusy && connectionGeneration == generation { isBusy = false } }
         do {
-            if statusNotificationsReady == nil {
-                let canNotify = characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate)
-                var subscribed = false
-                if canNotify {
-                    let hasCCCD = try await withCheckedThrowingContinuation {
-                        (continuation: CheckedContinuation<Bool, Error>) in
-                        descriptorContinuation = continuation
-                        armStatusSetupTimeout()
-                        peripheral.discoverDescriptors(for: characteristic)
-                    }
-                    if hasCCCD {
-                        try await withCheckedThrowingContinuation {
-                            (continuation: CheckedContinuation<Void, Error>) in
-                            notificationContinuation = continuation
-                            armStatusSetupTimeout()
-                            peripheral.setNotifyValue(true, for: characteristic)
-                        }
-                        subscribed = true
-                    }
-                }
-                guard connectionGeneration == generation, isAuthenticated else { return }
-                if target.service == .mesh &&
-                    (characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse)) {
+            if (characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate)) &&
+                !characteristic.isNotifying {
+                peripheral.setNotifyValue(true, for: characteristic)
+            }
+            // Both reference clients write 0x01 to 1911 to enable mesh status reports.
+            if characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse) {
+                try await waitForWriteGap(generation: generation, peripheral: peripheral)
+                do {
                     _ = try await write([1], to: characteristic)
+                    logStatus("1911 ← 01 (zapnutí hlášení stavu)")
+                } catch {
+                    guard connectionGeneration == generation else { throw error }
+                    logStatus("Zápis 01 do 1911 selhal: \(error.localizedDescription)")
                 }
-                guard connectionGeneration == generation, isAuthenticated else { return }
-                statusNotificationsReady = subscribed
+                lastCommandTime = Date()
             }
-            guard statusNotificationsReady == true ||
-                    (target.service == .mesh && characteristic.properties.contains(.read)) else {
-                lightReading = nil
-                status = "Stav není dostupný: světlo nemá použitelnou BLE notifikaci (CCCD). Ovládání zůstává funkční."
-                return
-            }
-            if let lastCommandTime {
-                let elapsed = Date().timeIntervalSince(lastCommandTime)
-                if elapsed < LightCommandTiming.minimumWriteInterval {
-                    try await Task.sleep(nanoseconds: UInt64(
-                        (LightCommandTiming.minimumWriteInterval - elapsed) * 1_000_000_000
-                    ))
-                }
-            }
-            guard connectionGeneration == generation, isAuthenticated, peripheral.state == .connected else {
-                throw BluetoothError.disconnected
-            }
+            try await waitForWriteGap(generation: generation, peripheral: peripheral)
             let query: [UInt8]
             if target.service == .mesh {
                 guard sequence < 0x00ff_ffff else { throw BluetoothError.sequenceExhausted }
                 sequence += 1
-                query = try AwoxMeshProtocol.makeTelinkStatusQueryPacket(key: key, target: target, sequence: sequence)
+                query = try AwoxMeshProtocol.makeTelinkStatusQueryPacket(
+                    key: key, target: target, sequence: sequence, destination: 0xffff
+                )
+                logStatus("1912 ← dotaz 0xDA (broadcast)")
             } else {
-                query = try AwoxMeshProtocol.makeConnectZStatusQueryPacket(key: key, meshID: target.meshID)
+                query = try AwoxMeshProtocol.makeConnectZStatusQueryPacket(key: key)
+                logStatus("1912 ← dotaz 0x0A (broadcast)")
             }
-            lightReading = nil
-            statusResponseTimeout?.cancel()
-            let timeout = DispatchWorkItem { [weak self] in
-                guard let self, self.connectionGeneration == generation else { return }
-                self.statusResponseTimeout = nil
-                self.status = "Světlo nevrátilo stav. Ověř podporu notifikací a zkus načíst stav znovu."
-            }
-            statusResponseTimeout = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
+            status = "Čekám na odpověď stavu světla…"
             _ = try await write(query, to: commandCharacteristic)
             lastCommandTime = Date()
-            if statusNotificationsReady != true {
-                try await Task.sleep(nanoseconds: 500_000_000)
+            holdsBusy = false
+            isBusy = false
+
+            // Notifications are delivered through didUpdateValueFor; commands may run meanwhile.
+            for _ in 0..<30 {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                guard connectionGeneration == generation, isAuthenticated else { return }
+                if statusReadingsReceived != receivedBefore { return }
+            }
+
+            if characteristic.properties.contains(.read) && !isBusy && statusContinuation == nil {
+                isBusy = true
+                holdsBusy = true
+                logStatus("Notifikace nepřišla; čtu 1911 přímo.")
                 let packet = try await readStatus(from: peripheral, characteristic: characteristic)
                 guard connectionGeneration == generation, isAuthenticated else { return }
-                applyStatusPacket(packet)
-            } else if statusResponseTimeout != nil {
-                status = "Čekám na odpověď stavu světla…"
+                applyStatusPacket(packet, source: "čtení")
+                if statusReadingsReceived != receivedBefore { return }
             }
+            guard connectionGeneration == generation, isAuthenticated else { return }
+            lightReading = nil
+            status = "Světlo nevrátilo použitelný stav. Podrobnosti jsou v diagnostice stavu."
+            logStatus("Bez platné odpovědi stavu (1911: \(propertyDescription(characteristic)), " +
+                      "notifikace \(characteristic.isNotifying ? "zapnuté" : "vypnuté")).")
         } catch {
             guard connectionGeneration == generation else { return }
-            statusResponseTimeout?.cancel()
-            statusResponseTimeout = nil
             lightReading = nil
             status = "Stav světla nelze načíst: \(error.localizedDescription)"
+            logStatus("Chyba čtení stavu: \(error.localizedDescription)")
         }
     }
 
-    private func applyStatusPacket(_ packet: [UInt8]) {
+    private func waitForWriteGap(generation: Int, peripheral: CBPeripheral) async throws {
+        if let lastCommandTime {
+            let elapsed = Date().timeIntervalSince(lastCommandTime)
+            if elapsed < LightCommandTiming.minimumWriteInterval {
+                try await Task.sleep(nanoseconds: UInt64(
+                    (LightCommandTiming.minimumWriteInterval - elapsed) * 1_000_000_000
+                ))
+            }
+        }
+        guard connectionGeneration == generation, isAuthenticated, peripheral.state == .connected else {
+            throw BluetoothError.disconnected
+        }
+    }
+
+    private func applyStatusPacket(_ packet: [UInt8], source: String) {
         guard isAuthenticated, let key = sessionKey, let target else { return }
         do {
             let reading: LightReading
@@ -844,23 +838,21 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             } else {
                 reading = try AwoxMeshProtocol.decodeConnectZStatus(key: key, target: target, packet: packet).reading
             }
-            statusResponseTimeout?.cancel()
-            statusResponseTimeout = nil
             lightReading = reading
+            statusReadingsReceived += 1
             status = "Stav světla načten."
+            logStatus("Stav (\(source)): \(reading.isOn ? "zapnuto" : "vypnuto"), " +
+                      "jas bílé \(reading.whiteBrightness.map(String.init) ?? "–") %, " +
+                      "barva \(reading.colorBrightness.map(String.init) ?? "–") %")
         } catch AwoxMeshProtocol.ProtocolError.offline {
-            statusResponseTimeout?.cancel()
-            statusResponseTimeout = nil
             lightReading = nil
+            statusReadingsReceived += 1
             status = "Světlo je v mesh odpovědi nedostupné."
+            logStatus("Stav (\(source)): světlo hlášeno jako offline.")
         } catch {
-            // Mesh notifications can belong to another device or another operation.
-            if statusNotificationsReady != true {
-                statusResponseTimeout?.cancel()
-                statusResponseTimeout = nil
-                lightReading = nil
-                status = "Stav světla nelze načíst: \(error.localizedDescription)"
-            }
+            // Mesh reports for other devices are expected; keep them only in diagnostics.
+            logStatus("1911 \(source), \(packet.count) B: \(error.localizedDescription) " +
+                      AwoxMeshProtocol.describeStatusPacket(key: key, target: target, packet: packet))
         }
     }
 
@@ -873,38 +865,28 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
                 guard let self, let pending = self.statusContinuation else { return }
                 self.statusContinuation = nil
                 self.statusTimeout = nil
-                self.statusReadTimedOut = true
                 pending.resume(throwing: BluetoothError.operationTimedOut)
             }
-
             statusTimeout = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timeout)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: timeout)
             peripheral.readValue(for: characteristic)
         }
     }
 
-    private func armStatusSetupTimeout() {
-        statusSetupTimeout?.cancel()
-        let timeout = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.statusSetupTimedOut = true
-            self.completeStatusSetup(with: BluetoothError.operationTimedOut)
-        }
-        statusSetupTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timeout)
+    private func logStatus(_ message: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        statusLog.append("\(formatter.string(from: Date())) \(message)")
+        if statusLog.count > 40 { statusLog.removeFirst(statusLog.count - 40) }
     }
 
-    private func completeStatusSetup(with error: Error) {
-        statusSetupTimeout?.cancel()
-        statusSetupTimeout = nil
-        if let pending = descriptorContinuation {
-            descriptorContinuation = nil
-            pending.resume(throwing: error)
-        }
-        if let pending = notificationContinuation {
-            notificationContinuation = nil
-            pending.resume(throwing: error)
-        }
+    private func propertyDescription(_ characteristic: CBCharacteristic) -> String {
+        let names: [(CBCharacteristicProperties, String)] = [
+            (.read, "read"), (.write, "write"), (.writeWithoutResponse, "writeNoResp"),
+            (.notify, "notify"), (.indicate, "indicate")
+        ]
+        let present = names.filter { characteristic.properties.contains($0.0) }.map(\.1)
+        return present.isEmpty ? "žádné" : present.joined(separator: " ")
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -1049,6 +1031,16 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             return
         }
         statusCharacteristic = service.characteristics?.first(where: { $0.uuid == statusUUID })
+        if let status = statusCharacteristic {
+            logStatus("1911 vlastnosti: \(propertyDescription(status))")
+            peripheral.discoverDescriptors(for: status)
+            // The Telink iOS SDK subscribes as soon as the characteristic is discovered.
+            if status.properties.contains(.notify) || status.properties.contains(.indicate) {
+                peripheral.setNotifyValue(true, for: status)
+            }
+        } else {
+            logStatus("1911 nebyla nalezena.")
+        }
         complete(&characteristicsContinuation, with: .success((auth, command)))
     }
 
@@ -1065,42 +1057,24 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverDescriptorsFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral === selectedPeripheral, characteristic.uuid == statusUUID,
-              let pending = descriptorContinuation else { return }
-        descriptorContinuation = nil
-        statusSetupTimeout?.cancel()
-        statusSetupTimeout = nil
+        guard peripheral === selectedPeripheral, characteristic.uuid == statusUUID else { return }
         if let error {
-            pending.resume(throwing: error)
-        } else {
-            let cccd = CBUUID(string: CBUUIDClientCharacteristicConfigurationString)
-            pending.resume(returning: characteristic.descriptors?.contains { $0.uuid == cccd } == true)
+            logStatus("Deskriptory 1911: chyba \(error.localizedDescription)")
+            return
         }
+        let cccd = CBUUID(string: CBUUIDClientCharacteristicConfigurationString)
+        let hasCCCD = characteristic.descriptors?.contains { $0.uuid == cccd } == true
+        logStatus("Deskriptory 1911: \(characteristic.descriptors?.count ?? 0), CCCD \(hasCCCD ? "ano" : "ne")")
     }
 
     func peripheral(
         _ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?
     ) {
         guard peripheral === selectedPeripheral, characteristic.uuid == statusUUID else { return }
-        guard let pending = notificationContinuation else {
-            if statusNotificationsReady == true && (error != nil || !characteristic.isNotifying) {
-                statusNotificationsReady = false
-                statusResponseTimeout?.cancel()
-                statusResponseTimeout = nil
-                lightReading = nil
-                status = "Odběr notifikací stavu byl přerušen."
-            }
-            return
-        }
-        notificationContinuation = nil
-        statusSetupTimeout?.cancel()
-        statusSetupTimeout = nil
         if let error {
-            pending.resume(throwing: error)
-        } else if characteristic.isNotifying {
-            pending.resume(returning: ())
+            logStatus("Odběr notifikací 1911 selhal: \(error.localizedDescription)")
         } else {
-            pending.resume(throwing: BluetoothError.notificationsUnavailable)
+            logStatus("Notifikace 1911 \(characteristic.isNotifying ? "zapnuté" : "vypnuté")")
         }
     }
 
@@ -1123,12 +1097,9 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
                     pending.resume(throwing: BluetoothError.emptyResponse)
                 }
             } else if let error {
-                statusResponseTimeout?.cancel()
-                statusResponseTimeout = nil
-                lightReading = nil
-                status = "Notifikace stavu selhala: \(error.localizedDescription)"
+                logStatus("Notifikace 1911 s chybou: \(error.localizedDescription)")
             } else if let value = characteristic.value {
-                applyStatusPacket(Array(value))
+                applyStatusPacket(Array(value), source: "notifikace")
             }
             return
         }
@@ -1195,7 +1166,6 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     }
 
     private func failPending(_ error: Error) {
-        completeStatusSetup(with: error)
         if let pending = statusContinuation {
             statusContinuation = nil
             statusTimeout?.cancel()
@@ -1216,13 +1186,6 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         statusRefreshTask = nil
         statusTimeout?.cancel()
         statusTimeout = nil
-        statusResponseTimeout?.cancel()
-        statusResponseTimeout = nil
-        statusSetupTimeout?.cancel()
-        statusSetupTimeout = nil
-        statusSetupTimedOut = false
-        statusReadTimedOut = false
-        statusNotificationsReady = nil
         lightReading = nil
         timeoutWorkItem?.cancel()
         timeoutWorkItem = nil
@@ -1261,7 +1224,6 @@ private enum BluetoothError: LocalizedError {
     case notAuthenticated
     case rememberedDeviceUnavailable
     case sequenceExhausted
-    case notificationsUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -1278,7 +1240,6 @@ private enum BluetoothError: LocalizedError {
         case .notAuthenticated: "Nejprve se přihlas ke světlu."
         case .rememberedDeviceUnavailable: "Uložené BLE zařízení není dostupné. Zruš jeho přiřazení v seznamu světel a přiřaď ho znovu."
         case .sequenceExhausted: "Pořadové číslo vyčerpáno; odpoj a přihlas se znovu."
-        case .notificationsUnavailable: "Světlo nepotvrdilo odběr notifikací stavu."
         }
     }
 }
