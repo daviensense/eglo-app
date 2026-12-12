@@ -53,6 +53,13 @@ jobs:
           test -s "$APP_PATH/Assets.car"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$APP_PATH/Info.plist")" = AppIcon
 
+      - name: Verify Control Center extension
+        run: |
+          EXTENSION="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/EGLO.app/PlugIns/EGLOControl.appex"
+          test -x "$EXTENSION/EGLOControl"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXTENSION/Info.plist")" = com.apple.widgetkit-extension
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXTENSION/Info.plist")" = cz.eglo.lights.control
+
       - name: Package unsigned IPA
         run: |
           APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/EGLO.app"

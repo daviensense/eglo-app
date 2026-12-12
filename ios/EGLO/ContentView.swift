@@ -7,6 +7,7 @@ struct PairingView: View {
     let light: ImportedLight
     let credential: ImportedCredential
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var importedLight: ImportedLight?
     @State private var importedCredentialID: String?
     @State private var selectedDeviceID: UUID?
@@ -42,13 +43,25 @@ struct PairingView: View {
             .navigationBarHidden(true)
         }
         .onAppear {
+            if scenePhase == .background { bluetooth.setInBackground(true) }
+            else if scenePhase == .active { bluetooth.setInBackground(false) }
             bluetooth.setExcludedPeripheralIDs(Set(store.library.peripheralIDs.values))
             selectImported(light, credential: credential)
-            if bluetooth.canScan { bluetooth.startScanning() }
+            if !bluetooth.isInBackground && bluetooth.canScan { bluetooth.startScanning() }
         }
         .onChange(of: bluetooth.canScan) { ready in
-            if ready && !bluetooth.isScanning && !bluetooth.isAuthenticated {
+            if ready && !bluetooth.isInBackground && !bluetooth.isScanning && !bluetooth.isAuthenticated {
                 bluetooth.startScanning()
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background {
+                bluetooth.setInBackground(true)
+            } else if phase == .active {
+                bluetooth.setInBackground(false)
+                if bluetooth.canScan && !bluetooth.isScanning && !bluetooth.isAuthenticated {
+                    bluetooth.startScanning()
+                }
             }
         }
         .onDisappear { bluetooth.disconnect() }
@@ -408,6 +421,7 @@ struct PairingView: View {
 
     private func connect() {
         guard let device = selectedDevice else { return }
+        let generation = bluetooth.commandGeneration
         let credential = store.library.credentials.first { $0.id == importedCredentialID }
         let light = importedLight
         if let light, store.library.peripheralIDs.contains(where: { $0.key != light.id && $0.value == device.id }) {
@@ -427,6 +441,9 @@ struct PairingView: View {
                 meshName: name,
                 meshPassword: password
             )
+            guard bluetooth.commandGeneration == generation, !bluetooth.isInBackground else {
+                throw LibraryError.invalidResponse("Párování bylo přerušeno přechodem aplikace na pozadí.")
+            }
             if let light, let credential {
                 try store.associate(light.id, peripheralID: device.id, credentialID: credential.id)
                 dismiss()
@@ -453,9 +470,13 @@ struct PairingView: View {
     private func perform(_ action: @escaping () async throws -> Void) {
         guard !operationInProgress else { return }
         operationInProgress = true
+        let generation = bluetooth.commandGeneration
         Task {
             defer { operationInProgress = false }
             do {
+                guard generation == bluetooth.commandGeneration, !bluetooth.isInBackground else {
+                    throw LibraryError.invalidResponse("Operace byla přerušena přechodem aplikace na pozadí.")
+                }
                 try await action()
             } catch {
                 bluetooth.showError(error)

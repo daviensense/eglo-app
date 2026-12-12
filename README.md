@@ -163,6 +163,11 @@ the example colours and values in design previews do not represent actual light 
 The build workflow checks the generated launch-screen entry. Verify the resulting build
 on the iPhone, including rotation and larger accessibility text.
 
+On iOS 18 and later, add **Otevřít EGLO** to Control Center by opening Control Center,
+touching and holding an empty area, choosing **Add a Control**, and selecting EGLO.
+The control only opens the app; it does not connect to or control lights in the
+background. The app itself remains compatible with iOS 16 and later.
+
 iOS does not expose a peripheral's MAC, and BLE names need not be unique. The imported list
 marks paired lights. Selecting an unpaired light opens Bluetooth pairing; the scan list is
 started automatically and includes nearby BLE devices even when their names or advertised
@@ -175,8 +180,12 @@ identifier. Swipe a paired light to remove an incorrect association and pair it 
 
 On launch, the app opens persistent BLE sessions for associated lights. If a lamp is
 temporarily unavailable, the app keeps scanning for its remembered peripheral and retries
-when it becomes visible while the app is active. iOS may suspend BLE activity while the app
-is in the background, so immediate reconnection cannot be guaranteed there.
+when it becomes visible while the app is active. When the app moves to the background, it
+stops scanning, cancels pending operations and releases its BLE connections, including an
+in-progress pairing. This allows other apps to connect after iOS and the lamp complete the
+disconnect. On returning to the foreground it reconnects remembered lights; a pairing in
+progress must be started again. A competing app may still hold a lamp's connection, so
+reconnection is not guaranteed until that app releases it.
 
 Experimental Telink status readback reads characteristic `1911` after authentication and
 commands. The response is decrypted and its checksum verified; the last read power state
@@ -242,5 +251,6 @@ The IPA is unsigned and is not directly installable from the artifact as-is. For
 testing, use a sideloading tool on Windows to sign and install it with an Apple account;
 free-account provisioning may expire after seven days. TestFlight and App Store releases
 require an Apple Developer Program membership, valid signing credentials, and a production
-review/release workflow. Replace the sample bundle identifier `cz.eglo.lights` before
-publishing.
+review/release workflow. Replace the sample bundle identifiers `cz.eglo.lights` and
+`cz.eglo.lights.control` before publishing; the extension identifier must use the app
+identifier as its prefix.

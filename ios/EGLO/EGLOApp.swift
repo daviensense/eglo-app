@@ -12,6 +12,7 @@ struct EGLOApp: App {
 
 @MainActor
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var library = LibraryStore()
     @StateObject private var sessions = LightSessionManager()
     @State private var showLibrary = false
@@ -90,7 +91,6 @@ struct ContentView: View {
             .background(EGLOTheme.background)
             .navigationTitle("Domov")
             .toolbar(.hidden, for: .navigationBar)
-            .onAppear { sessions.synchronize(with: library.library) }
             .fullScreenCover(isPresented: $showLibrary, onDismiss: libraryDismissed) {
                 LibraryView(store: library, sessions: sessions) { light, credential in
                     pendingPairing = PairingSelection(light: light, credential: credential)
@@ -103,6 +103,15 @@ struct ContentView: View {
             }
         }
         .tint(EGLOTheme.accent)
+        .onAppear {
+            if scenePhase == .background { sessions.setInBackground(true) }
+            else if scenePhase == .active { sessions.setInBackground(false) }
+            sessions.synchronize(with: library.library)
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { sessions.setInBackground(true) }
+            else if phase == .active { sessions.setInBackground(false) }
+        }
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -200,6 +209,7 @@ private struct PairingSelection: Identifiable {
 
 @MainActor
 private struct LightControlView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var store: LibraryStore
     @ObservedObject var sessions: LightSessionManager
     let light: ImportedLight
@@ -242,6 +252,9 @@ private struct LightControlView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.white, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { commandQueue.cancelPending() }
+        }
         .alert("Chyba", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
         } message: {

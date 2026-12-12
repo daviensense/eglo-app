@@ -16,7 +16,25 @@
 		A10000000000000000000008 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* LibraryView.swift */; };
 		A10000000000000000000009 /* GroupControlView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* GroupControlView.swift */; };
 		A1000000000000000000000A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000A /* Assets.xcassets */; };
+		A1000000000000000000000B /* OpenEGLOIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000B /* OpenEGLOIntent.swift */; };
+		A1000000000000000000000C /* OpenEGLOIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000B /* OpenEGLOIntent.swift */; };
+		A1000000000000000000000D /* EGLOControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000C /* EGLOControl.swift */; };
+		A1000000000000000000000E /* EGLOControl.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = C10000000000000000000003 /* EGLOControl.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, CodeSignOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		M10000000000000000000001 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A1000000000000000000000E /* EGLOControl.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		B10000000000000000000001 /* EGLOApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EGLOApp.swift; sourceTree = "<group>"; };
@@ -29,13 +47,18 @@
 		B10000000000000000000008 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		B10000000000000000000009 /* GroupControlView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupControlView.swift; sourceTree = "<group>"; };
 		B1000000000000000000000A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B1000000000000000000000B /* OpenEGLOIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenEGLOIntent.swift; sourceTree = "<group>"; };
+		B1000000000000000000000C /* EGLOControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EGLOControl.swift; sourceTree = "<group>"; };
+		B1000000000000000000000D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C10000000000000000000001 /* EGLO.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EGLO.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C10000000000000000000002 /* EGLOTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EGLOTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C10000000000000000000003 /* EGLOControl.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = EGLOControl.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		D10000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		D10000000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000006 /* XCTest.framework in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
+		D10000000000000000000003 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -44,6 +67,7 @@
 			children = (
 				E10000000000000000000002 /* EGLO */,
 				E10000000000000000000004 /* EGLOTests */,
+				E10000000000000000000005 /* EGLOControl */,
 				E10000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -58,6 +82,7 @@
 				B10000000000000000000007 /* AwoxLibrary.swift */,
 				B10000000000000000000008 /* LibraryView.swift */,
 				B10000000000000000000009 /* GroupControlView.swift */,
+				B1000000000000000000000B /* OpenEGLOIntent.swift */,
 				B1000000000000000000000A /* Assets.xcassets */,
 			);
 			path = EGLO;
@@ -68,6 +93,7 @@
 			children = (
 				C10000000000000000000001 /* EGLO.app */,
 				C10000000000000000000002 /* EGLOTests.xctest */,
+				C10000000000000000000003 /* EGLOControl.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -80,6 +106,15 @@
 			path = EGLOTests;
 			sourceTree = "<group>";
 		};
+		E10000000000000000000005 /* EGLOControl */ = {
+			isa = PBXGroup;
+			children = (
+				B1000000000000000000000C /* EGLOControl.swift */,
+				B1000000000000000000000D /* Info.plist */,
+			);
+			path = EGLOControl;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -90,9 +125,12 @@
 				H10000000000000000000001 /* Sources */,
 				D10000000000000000000001 /* Frameworks */,
 				I10000000000000000000001 /* Resources */,
+				M10000000000000000000001 /* Embed App Extensions */,
 			);
 			buildRules = ();
-			dependencies = ();
+			dependencies = (
+				L10000000000000000000002 /* PBXTargetDependency */,
+			);
 			name = EGLO;
 			productName = EGLO;
 			productReference = C10000000000000000000001 /* EGLO.app */;
@@ -115,6 +153,21 @@
 			productReference = C10000000000000000000002 /* EGLOTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		F10000000000000000000004 /* EGLOControl */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = G10000000000000000000004 /* Build configuration list for PBXNativeTarget "EGLOControl" */;
+			buildPhases = (
+				H10000000000000000000003 /* Sources */,
+				D10000000000000000000003 /* Frameworks */,
+				I10000000000000000000003 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = EGLOControl;
+			productName = EGLOControl;
+			productReference = C10000000000000000000003 /* EGLOControl.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -131,6 +184,9 @@
 						CreatedOnToolsVersion = 16.0;
 						TestTargetID = F10000000000000000000001;
 					};
+					F10000000000000000000004 = {
+						CreatedOnToolsVersion = 16.0;
+					};
 				};
 			};
 			buildConfigurationList = G10000000000000000000001 /* Build configuration list for PBXProject "EGLO" */;
@@ -145,6 +201,7 @@
 			targets = (
 				F10000000000000000000001 /* EGLO */,
 				F10000000000000000000003 /* EGLOTests */,
+				F10000000000000000000004 /* EGLOControl */,
 			);
 		};
 /* End PBXProject section */
@@ -164,6 +221,12 @@
 			files = ();
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		I10000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -178,6 +241,7 @@
 				A10000000000000000000007 /* AwoxLibrary.swift in Sources */,
 				A10000000000000000000008 /* LibraryView.swift in Sources */,
 				A10000000000000000000009 /* GroupControlView.swift in Sources */,
+				A1000000000000000000000B /* OpenEGLOIntent.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -186,6 +250,15 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000005 /* AwoxMeshProtocolTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		H10000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000000000000000000000C /* OpenEGLOIntent.swift in Sources */,
+				A1000000000000000000000D /* EGLOControl.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -199,6 +272,13 @@
 			remoteGlobalIDString = F10000000000000000000001;
 			remoteInfo = EGLO;
 		};
+		K10000000000000000000002 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F10000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F10000000000000000000004;
+			remoteInfo = EGLOControl;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXTargetDependency section */
@@ -206,6 +286,11 @@
 			isa = PBXTargetDependency;
 			target = F10000000000000000000001 /* EGLO */;
 			targetProxy = K10000000000000000000001 /* PBXContainerItemProxy */;
+		};
+		L10000000000000000000002 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F10000000000000000000004 /* EGLOControl */;
+			targetProxy = K10000000000000000000002 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -295,6 +380,40 @@
 			};
 			name = Release;
 		};
+		J10000000000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = EGLOControl/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				PRODUCT_BUNDLE_IDENTIFIER = cz.eglo.lights.control;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		J10000000000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = EGLOControl/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				PRODUCT_BUNDLE_IDENTIFIER = cz.eglo.lights.control;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -321,6 +440,15 @@
 			buildConfigurations = (
 				J10000000000000000000005 /* Debug */,
 				J10000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		G10000000000000000000004 /* Build configuration list for PBXNativeTarget "EGLOControl" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				J10000000000000000000007 /* Debug */,
+				J10000000000000000000008 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

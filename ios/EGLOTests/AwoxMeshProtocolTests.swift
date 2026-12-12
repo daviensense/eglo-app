@@ -501,6 +501,34 @@ final class AwoxMeshProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testWhiteBrightnessDoesNotContinueAfterBackgroundTransition() async {
+        let session = FakeLightCommandSession()
+        session.onSetting = { setting in
+            if case .whiteBrightness = setting { session.commandGeneration += 1 }
+        }
+        do {
+            try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
+                                              using: session, pairing: testPairing(service: .zigbee))
+            XCTFail("A command interrupted by the background must not continue")
+        } catch {
+            XCTAssertEqual(session.events, ["connect", "white:65"])
+        }
+    }
+
+    @MainActor
+    func testCommandScheduledBeforeBackgroundIsNotReplayed() async {
+        let session = FakeLightCommandSession()
+        session.commandGeneration = 1
+        do {
+            try await LightCommandRunner.send(.power(true), using: session, pairing: testPairing(),
+                                              expectedGeneration: 0)
+            XCTFail("An outdated command must not reconnect or send")
+        } catch {
+            XCTAssertTrue(session.events.isEmpty)
+        }
+    }
+
+    @MainActor
     func testBrightnessQueueCoalescesLatestValueWithoutDroppingWhiteSwitch() async {
         let queue = LightCommandQueue()
         let started = expectation(description: "first command started")
@@ -565,6 +593,74 @@ final class AwoxMeshProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundRejectsScanningAndConnectionAttempts() async {
+        let scanner = BluetoothScanner()
+        scanner.setInBackground(true)
+        scanner.remember(testPairing())
+        scanner.startScanning()
+        XCTAssertTrue(scanner.isInBackground)
+        XCTAssertFalse(scanner.isScanning)
+        XCTAssertFalse(scanner.isAuthenticated)
+        do {
+            try await scanner.ensureConnected(testPairing(), allowReconnect: true)
+            XCTFail("Connection must not start in the background")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("pozadí"))
+        }
+        scanner.disconnect()
+        scanner.setInBackground(false)
+        XCTAssertFalse(scanner.isInBackground)
+    }
+
+    @MainActor
+    func testSessionsCreatedInBackgroundRemainSuspended() throws {
+        let pairing = testPairing()
+        let manager = LightSessionManager()
+        manager.setInBackground(true)
+        let library = LightLibrary(
+            credentials: [pairing.credential], lights: [pairing.light],
+            peripheralIDs: [pairing.light.id: pairing.peripheralID],
+            credentialIDs: [pairing.light.id: pairing.credential.id]
+        )
+        manager.synchronize(with: library)
+        let scanner = try XCTUnwrap(manager.scanner(for: pairing.light.id))
+        XCTAssertTrue(scanner.isInBackground)
+        XCTAssertFalse(scanner.isScanning)
+        manager.synchronize(with: LightLibrary())
+        manager.setInBackground(false)
+    }
+
+    @MainActor
+    func testBackgroundCancelsPendingCommandsWithoutBlockingNewOnes() async throws {
+        let queue = LightCommandQueue()
+        let started = expectation(description: "first command started")
+        let finished = expectation(description: "new command sent")
+        var resumeFirst: CheckedContinuation<Void, Never>?
+        var received: [Bool] = []
+        let action: @MainActor (LightCommand) async -> Void = { command in
+            guard case .power(let on) = command else { return XCTFail("Unexpected command") }
+            received.append(on)
+            if received.count == 1 {
+                await withCheckedContinuation { continuation in
+                    resumeFirst = continuation
+                    started.fulfill()
+                }
+            } else {
+                finished.fulfill()
+            }
+        }
+        queue.submit(.power(true), action: action)
+        await fulfillment(of: [started], timeout: 1)
+        queue.submit(.power(false), action: action)
+        queue.cancelPending()
+        try XCTUnwrap(resumeFirst).resume()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        queue.submit(.power(true), action: action)
+        await fulfillment(of: [finished], timeout: 1)
+        XCTAssertEqual(received, [true, true])
+    }
+
+    @MainActor
     func testInvalidWhiteBrightnessDoesNotSendTemperature() async {
         let session = FakeLightCommandSession()
         do {
@@ -596,6 +692,7 @@ final class AwoxMeshProtocolTests: XCTestCase {
     private final class FakeLightCommandSession: LightCommandSession {
         var isAuthenticated = false
         var commandedColorMode: LightColorMode?
+        var commandGeneration = 0
         var failConnection = false
         var failSetting = false
         var failTemperature = false

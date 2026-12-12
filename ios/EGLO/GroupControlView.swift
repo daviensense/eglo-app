@@ -6,6 +6,7 @@ struct GroupControlView: View {
     @ObservedObject var sessions: LightSessionManager
     let group: LightGroup
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var commandQueue = LightCommandQueue()
     @State private var showEditor = false
     @State private var error: String?
@@ -117,6 +118,9 @@ struct GroupControlView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.white, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .onChange(of: scenePhase) { phase in
+                if phase == .background { commandQueue.cancelPending() }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Zavřít") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
