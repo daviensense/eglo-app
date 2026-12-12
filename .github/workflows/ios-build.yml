@@ -30,6 +30,20 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Verify Control Center extension
+        run: |
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/EGLO.app"
+          EXTENSION="$APP_PATH/PlugIns/EGLOControl.appex"
+          test -x "$EXTENSION/EGLOControl"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXTENSION/Info.plist")" = com.apple.widgetkit-extension
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXTENSION/Info.plist")" = cz.eglo.lights.control
+          for KEY in CFBundleVersion CFBundleShortVersionString; do
+            APP_VERSION="$(/usr/libexec/PlistBuddy -c "Print :$KEY" "$APP_PATH/Info.plist")"
+            EXTENSION_VERSION="$(/usr/libexec/PlistBuddy -c "Print :$KEY" "$EXTENSION/Info.plist")"
+            test -n "$APP_VERSION"
+            test "$APP_VERSION" = "$EXTENSION_VERSION"
+          done
+
       - name: Test protocol vectors in iOS Simulator
         run: |
           DEVICE_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ { print $2; exit }')"
@@ -52,13 +66,6 @@ jobs:
           APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/EGLO.app"
           test -s "$APP_PATH/Assets.car"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$APP_PATH/Info.plist")" = AppIcon
-
-      - name: Verify Control Center extension
-        run: |
-          EXTENSION="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/EGLO.app/PlugIns/EGLOControl.appex"
-          test -x "$EXTENSION/EGLOControl"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXTENSION/Info.plist")" = com.apple.widgetkit-extension
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXTENSION/Info.plist")" = cz.eglo.lights.control
 
       - name: Package unsigned IPA
         run: |

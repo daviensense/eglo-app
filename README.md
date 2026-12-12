@@ -245,7 +245,9 @@ The workflow at `.github/workflows/ios-build.yml` runs on GitHub's `macos-latest
 when code is pushed to `main` or when manually started from the Actions tab. It builds
 the iOS app without signing and uploads `EGLO-unsigned.ipa` as the
 `eglo-ios-unsigned-ipa` workflow artifact for seven days. Download the artifact from the
-completed workflow run on GitHub.
+completed workflow run on GitHub. App and Control Center extension versions are set
+together in the project build settings; the workflow checks that the generated bundle
+versions match.
 
 The IPA is unsigned and is not directly installable from the artifact as-is. For personal
 testing, use a sideloading tool on Windows to sign and install it with an Apple account;
