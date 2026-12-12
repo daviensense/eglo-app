@@ -299,7 +299,9 @@ enum AwoxMeshProtocol {
               packet[0] == 0x80 || packet[0] == 0x82 else {
             throw ProtocolError.invalid("Odpověď stavu nemá očekávaný formát Connect.Z.")
         }
-        let block = try decryptBlock(key: key, block: Array(packet[1..<17]))
+        let blockStart = packet.count == 18 ? 2 : 1
+        // Sequence-bearing replies include one byte before the encrypted block.
+        let block = try decryptBlock(key: key, block: Array(packet[blockStart..<(blockStart + 16)]))
         let meshID = UInt16(block[1]) << 8 | UInt16(block[0])
         guard meshID == target.meshID else {
             throw ProtocolError.invalid("Odpověď stavu patří jinému mesh zařízení.")
