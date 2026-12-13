@@ -757,13 +757,14 @@ final class AwoxMeshProtocolTests: XCTestCase {
     func testSceneSuppressesReportsUntilBothSettingsFinishAndReleasesOnFailure() async throws {
         let session = FakeLightCommandSession()
         let scene = LightScene(id: UUID(), name: "Warm", brightness: 40, colorSettings: .white(temperature: 100))
+        var completedSnapshots = 0
         session.onConnection = {
             XCTAssertFalse(session.statusPolicy.acceptsReports(at: 100))
-            XCTAssertEqual(session.statusRefreshesScheduled, 0)
+            XCTAssertEqual(session.statusRefreshesScheduled, completedSnapshots)
         }
         session.onSetting = { _ in
             XCTAssertFalse(session.statusPolicy.acceptsReports(at: 100))
-            XCTAssertEqual(session.statusRefreshesScheduled, 0)
+            XCTAssertEqual(session.statusRefreshesScheduled, completedSnapshots)
         }
         try await LightCommandRunner.send(.scene(scene), using: session, pairing: testPairing(service: .zigbee))
         XCTAssertEqual(session.events, ["connect", "white:40", "temperature:100"])
@@ -771,8 +772,8 @@ final class AwoxMeshProtocolTests: XCTestCase {
         XCTAssertFalse(session.statusPolicy.acceptsReports(at: 0.999))
         XCTAssertTrue(session.statusPolicy.acceptsReports(at: 1))
 
+        completedSnapshots = 1
         session.failSetting = true
-        session.onSetting = { _ in XCTAssertFalse(session.statusPolicy.acceptsReports(at: 100)) }
         do {
             try await LightCommandRunner.send(.scene(scene), using: session, pairing: testPairing())
             XCTFail("Failed setting must stop the scene")
