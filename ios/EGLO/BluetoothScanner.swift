@@ -21,6 +21,7 @@ enum LightCommand {
     case power(Bool)
     case setting(AwoxLightSetting)
     case whiteBrightness(Int, temperature: Int, ensureWhite: Bool = true)
+    case scene(LightScene)
 
     var isBrightness: Bool {
         switch self {
@@ -42,10 +43,38 @@ enum LightCommandTiming {
     static let minimumWriteInterval: TimeInterval = 0.34
 }
 
+struct LightStatusPolicy {
+    static let quietInterval: TimeInterval = 1
+    private var commandBatches = Set<UUID>()
+    private(set) var refreshAt: TimeInterval?
+
+    mutating func beginCommandBatch(_ id: UUID) {
+        commandBatches.insert(id)
+        refreshAt = nil
+    }
+
+    mutating func endCommandBatch(_ id: UUID, at time: TimeInterval) -> Bool {
+        guard commandBatches.remove(id) != nil, commandBatches.isEmpty else { return false }
+        refreshAt = time + Self.quietInterval
+        return true
+    }
+
+    func acceptsReports(at time: TimeInterval) -> Bool {
+        commandBatches.isEmpty && (refreshAt.map { time >= $0 } ?? true)
+    }
+
+    mutating func reset() {
+        commandBatches.removeAll()
+        refreshAt = nil
+    }
+}
+
 @MainActor
 final class LightCommandQueue: ObservableObject {
+    let id = UUID()
     private typealias Entry = (command: LightCommand, action: @MainActor (LightCommand) async -> Void)
     private var pending: [Entry] = []
+    private var idleActions: [@MainActor () -> Void] = []
     private var running = false
     private var nextBrightnessTime: TimeInterval = 0
 
@@ -53,7 +82,9 @@ final class LightCommandQueue: ObservableObject {
         pending.removeAll()
     }
 
-    func submit(_ command: LightCommand, action: @escaping @MainActor (LightCommand) async -> Void) {
+    func submit(_ command: LightCommand, onIdle: @escaping @MainActor () -> Void = {},
+                action: @escaping @MainActor (LightCommand) async -> Void) {
+        idleActions.append(onIdle)
         if command.isBrightness, let last = pending.last, last.command.isBrightness {
             pending[pending.count - 1] = (last.command.coalescingBrightness(with: command), action)
         } else {
@@ -80,6 +111,9 @@ final class LightCommandQueue: ObservableObject {
                 nextBrightnessTime = ProcessInfo.processInfo.systemUptime + LightCommandTiming.minimumWriteInterval
             }
             running = false
+            let actions = idleActions
+            idleActions.removeAll()
+            for action in actions { action() }
         }
     }
 }
@@ -103,6 +137,8 @@ protocol LightCommandSession: AnyObject {
     func ensureConnected(_ pairing: PairedLight, allowReconnect: Bool) async throws
     func setPower(_ isOn: Bool) async throws
     func setLight(_ setting: AwoxLightSetting) async throws
+    func beginCommandBatch(_ id: UUID)
+    func endCommandBatch(_ id: UUID)
 }
 
 @MainActor
@@ -113,6 +149,9 @@ enum LightCommandRunner {
     ) async throws {
         let generation = expectedGeneration ?? session.commandGeneration
         guard session.commandGeneration == generation else { throw BluetoothError.appInBackground }
+        let batchID = UUID()
+        session.beginCommandBatch(batchID)
+        defer { session.endCommandBatch(batchID) }
         if let pairing {
             try await session.ensureConnected(pairing, allowReconnect: allowReconnect)
         } else if !session.isAuthenticated {
@@ -120,6 +159,7 @@ enum LightCommandRunner {
         }
         guard session.commandGeneration == generation else { throw BluetoothError.appInBackground }
         guard session.isAuthenticated else { throw BluetoothError.notAuthenticated }
+        session.beginCommandBatch(batchID)
         switch command {
         case .power(let isOn): try await session.setPower(isOn)
         case .setting(let setting): try await session.setLight(setting)
@@ -134,6 +174,14 @@ enum LightCommandRunner {
                     throw BluetoothError.appInBackground
                 }
                 try await session.setLight(.whiteTemperature(temperature))
+            }
+        case .scene(let scene):
+            try scene.validate()
+            for setting in scene.settings {
+                guard session.commandGeneration == generation, session.isAuthenticated else {
+                    throw BluetoothError.appInBackground
+                }
+                try await session.setLight(setting)
             }
         }
     }
@@ -340,6 +388,10 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     private var statusReadingsReceived = 0
     private var statusTimeout: DispatchWorkItem?
     private var statusRefreshTask: Task<Void, Never>?
+    private var activeStatusRequest: UUID?
+    private var statusRefreshScheduleID: UUID?
+    private var statusOperationRequest: UUID?
+    private var statusPolicy = LightStatusPolicy()
     private var connectionGeneration = 0
     private var timeoutWorkItem: DispatchWorkItem?
 
@@ -651,6 +703,13 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         label: String,
         makePacket: ([UInt8], AwoxTarget, UInt32) throws -> [UInt8]
     ) async throws {
+        let generation = connectionGeneration
+        cancelStatusRead()
+        // An already submitted GATT write must finish before its continuation can be reused.
+        while statusOperationRequest != nil, connectionGeneration == generation {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard connectionGeneration == generation else { throw BluetoothError.disconnected }
         guard !isBusy, isAuthenticated, let key = sessionKey,
               let destination = target,
               let peripheral = selectedPeripheral,
@@ -663,9 +722,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         let nextSequence = sequence + 1
         let packet = try makePacket(key, destination, nextSequence)
 
-        let generation = connectionGeneration
         lightReading = nil
-        statusRefreshTask?.cancel()
         isBusy = true
         defer { if connectionGeneration == generation { isBusy = false } }
         do {
@@ -687,7 +744,6 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             lastCommandTime = Date()
             let writeStatus = acknowledged ? "BLE zápis dokončen" : "odesláno bez BLE potvrzení"
             status = "\(label): \(writeStatus). Reakci zkontroluj pohledem."
-            scheduleStatusRead()
         } catch {
             if connectionGeneration == generation {
                 tearDown()
@@ -712,19 +768,54 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         status = "Chyba: \(error.localizedDescription)"
     }
 
-    private func scheduleStatusRead() {
+    func beginCommandBatch(_ id: UUID) {
+        statusPolicy.beginCommandBatch(id)
+        cancelStatusRead()
+    }
+
+    func endCommandBatch(_ id: UUID) {
+        guard statusPolicy.endCommandBatch(id, at: ProcessInfo.processInfo.systemUptime),
+              isAuthenticated, !isInBackground else { return }
+        scheduleStatusRead(delay: LightStatusPolicy.quietInterval)
+    }
+
+    private func cancelStatusRead() {
         statusRefreshTask?.cancel()
+        statusRefreshTask = nil
+        statusRefreshScheduleID = nil
+        activeStatusRequest = nil
+        if let pending = statusContinuation {
+            statusContinuation = nil
+            statusTimeout?.cancel()
+            statusTimeout = nil
+            pending.resume(throwing: CancellationError())
+        }
+    }
+
+    private func scheduleStatusRead(delay: TimeInterval = 0.5) {
+        statusRefreshTask?.cancel()
+        let scheduleID = UUID()
+        statusRefreshScheduleID = scheduleID
         statusRefreshTask = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 500_000_000) }
+            do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
             catch { return }
-            self?.statusRefreshTask = nil
-            await self?.refreshLightState()
+            guard let self, self.statusRefreshScheduleID == scheduleID, !Task.isCancelled else { return }
+            defer {
+                if self.statusRefreshScheduleID == scheduleID {
+                    self.statusRefreshTask = nil
+                    self.statusRefreshScheduleID = nil
+                }
+            }
+            await self.readLightState()
         }
     }
 
     func refreshLightState() async {
-        statusRefreshTask?.cancel()
-        statusRefreshTask = nil
+        cancelStatusRead()
+        await readLightState()
+    }
+
+    private func readLightState() async {
         guard isAuthenticated, let target, let key = sessionKey,
               let peripheral = selectedPeripheral else {
             lightReading = nil
@@ -733,6 +824,11 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         }
         guard !isBusy else {
             status = "Stav nelze načíst během jiné Bluetooth operace."
+            return
+        }
+        guard statusPolicy.acceptsReports(at: ProcessInfo.processInfo.systemUptime) else {
+            status = "Stav se načte po dokončení ovládání světla."
+            logStatus("Čtení stavu odloženo; přednost mají příkazy.")
             return
         }
         guard let characteristic = statusCharacteristic else {
@@ -747,7 +843,12 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         }
         let generation = connectionGeneration
         let receivedBefore = statusReadingsReceived
+        let request = UUID()
+        activeStatusRequest = request
+        defer { if activeStatusRequest == request { activeStatusRequest = nil } }
         isBusy = true
+        statusOperationRequest = request
+        defer { if statusOperationRequest == request { statusOperationRequest = nil } }
         var holdsBusy = true
         defer { if holdsBusy && connectionGeneration == generation { isBusy = false } }
         do {
@@ -757,7 +858,8 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             }
             // Both reference clients write 0x01 to 1911 to enable mesh status reports.
             if characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse) {
-                try await waitForWriteGap(generation: generation, peripheral: peripheral)
+                try await waitForWriteGap(generation: generation, peripheral: peripheral, request: request)
+                guard activeStatusRequest == request, !Task.isCancelled else { return }
                 do {
                     _ = try await write([1], to: characteristic)
                     logStatus("1911 ← 01 (zapnutí hlášení stavu)")
@@ -767,7 +869,9 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
                 }
                 lastCommandTime = Date()
             }
-            try await waitForWriteGap(generation: generation, peripheral: peripheral)
+            guard activeStatusRequest == request, !Task.isCancelled else { return }
+            try await waitForWriteGap(generation: generation, peripheral: peripheral, request: request)
+            guard activeStatusRequest == request, !Task.isCancelled else { return }
             let query: [UInt8]
             if target.service == .mesh {
                 guard sequence < 0x00ff_ffff else { throw BluetoothError.sequenceExhausted }
@@ -783,47 +887,49 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             status = "Čekám na odpověď stavu světla…"
             _ = try await write(query, to: commandCharacteristic)
             lastCommandTime = Date()
+            guard activeStatusRequest == request, !Task.isCancelled else { return }
             holdsBusy = false
             isBusy = false
+            statusOperationRequest = nil
 
             // Notifications are delivered through didUpdateValueFor; commands may run meanwhile.
             for _ in 0..<30 {
                 try await Task.sleep(nanoseconds: 100_000_000)
-                guard connectionGeneration == generation, isAuthenticated else { return }
+                guard connectionGeneration == generation, isAuthenticated, activeStatusRequest == request else { return }
                 if statusReadingsReceived != receivedBefore { return }
             }
 
             if characteristic.properties.contains(.read) && !isBusy && statusContinuation == nil {
                 isBusy = true
                 holdsBusy = true
+                statusOperationRequest = request
                 logStatus("Notifikace nepřišla; čtu 1911 přímo.")
                 let packet = try await readStatus(from: peripheral, characteristic: characteristic)
-                guard connectionGeneration == generation, isAuthenticated else { return }
+                guard connectionGeneration == generation, isAuthenticated, activeStatusRequest == request else { return }
                 applyStatusPacket(packet, source: "čtení")
                 if statusReadingsReceived != receivedBefore { return }
             }
-            guard connectionGeneration == generation, isAuthenticated else { return }
+            guard connectionGeneration == generation, isAuthenticated, activeStatusRequest == request else { return }
             lightReading = nil
             status = "Světlo nevrátilo použitelný stav. Podrobnosti jsou v diagnostice stavu."
             logStatus("Bez platné odpovědi stavu (1911: \(propertyDescription(characteristic)), " +
                       "notifikace \(characteristic.isNotifying ? "zapnuté" : "vypnuté")).")
         } catch {
-            guard connectionGeneration == generation else { return }
+            guard connectionGeneration == generation, activeStatusRequest == request, !Task.isCancelled else { return }
             lightReading = nil
             status = "Stav světla nelze načíst: \(error.localizedDescription)"
             logStatus("Chyba čtení stavu: \(error.localizedDescription)")
         }
     }
 
-    private func waitForWriteGap(generation: Int, peripheral: CBPeripheral) async throws {
+    private func waitForWriteGap(generation: Int, peripheral: CBPeripheral, request: UUID) async throws {
         if let lastCommandTime {
-            let elapsed = Date().timeIntervalSince(lastCommandTime)
-            if elapsed < LightCommandTiming.minimumWriteInterval {
-                try await Task.sleep(nanoseconds: UInt64(
-                    (LightCommandTiming.minimumWriteInterval - elapsed) * 1_000_000_000
-                ))
+            while Date().timeIntervalSince(lastCommandTime) < LightCommandTiming.minimumWriteInterval {
+                guard activeStatusRequest == request, !Task.isCancelled else { throw CancellationError() }
+                try await Task.sleep(nanoseconds: 10_000_000)
             }
         }
+        guard activeStatusRequest == request, !Task.isCancelled else { throw CancellationError() }
         guard connectionGeneration == generation, isAuthenticated, peripheral.state == .connected else {
             throw BluetoothError.disconnected
         }
@@ -831,6 +937,10 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
 
     private func applyStatusPacket(_ packet: [UInt8], source: String) {
         guard isAuthenticated, let key = sessionKey, let target else { return }
+        guard statusPolicy.acceptsReports(at: ProcessInfo.processInfo.systemUptime) else {
+            logStatus("Stav (\(source)) ignorován během ovládání nebo ustalování světla.")
+            return
+        }
         do {
             let reading: LightReading
             if target.service == .mesh {
@@ -839,6 +949,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
                 reading = try AwoxMeshProtocol.decodeConnectZStatus(key: key, target: target, packet: packet).reading
             }
             lightReading = reading
+            commandedColorMode = reading.colorMode
             statusReadingsReceived += 1
             status = "Stav světla načten."
             logStatus("Stav (\(source)): \(reading.isOn ? "zapnuto" : "vypnuto"), " +
@@ -1181,9 +1292,10 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
 
     private func tearDown() {
         connectionGeneration += 1
+        cancelStatusRead()
+        statusPolicy.reset()
+        statusOperationRequest = nil
         failPending(BluetoothError.disconnected)
-        statusRefreshTask?.cancel()
-        statusRefreshTask = nil
         statusTimeout?.cancel()
         statusTimeout = nil
         lightReading = nil

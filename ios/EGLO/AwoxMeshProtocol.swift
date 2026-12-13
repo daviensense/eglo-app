@@ -132,6 +132,7 @@ extension ConnectZLightState {
 
 enum AwoxMeshProtocol {
     private static let maximumCredentialBytes = 16
+    private static let connectZMiredRange = 153...370
 
     static func hue(red: UInt8, green: UInt8, blue: UInt8) -> Double? {
         let r = Double(red) / 255, g = Double(green) / 255, b = Double(blue) / 255
@@ -375,9 +376,10 @@ enum AwoxMeshProtocol {
         let brightness = (2...254).contains(rawBrightness)
             ? Int((Double(rawBrightness - 2) * 100 / 252).rounded()) : nil
         let rawMired = Int(block[14]) | (Int(block[15]) << 8)
-        let mired = !isColor && (153...454).contains(rawMired) ? rawMired : nil
+        let mired = !isColor && connectZMiredRange.contains(rawMired) ? rawMired : nil
         let whiteTemperature = mired.map {
-            Int((Double($0 - 153) * 100 / 301).rounded())
+            Int((Double($0 - connectZMiredRange.lowerBound) * 100 /
+                 Double(connectZMiredRange.upperBound - connectZMiredRange.lowerBound)).rounded())
         }
         let rgb: (UInt8, UInt8, UInt8)?
         if isColor {
@@ -442,7 +444,10 @@ enum AwoxMeshProtocol {
             let brightness = UInt8(2 + (Double(value) * 252 / 100).rounded())
             return try makeConnectZPacket(key: key, target: target, high: 8, low: 0, data: [4, brightness, 2, 0, 0, 0, 0])
         case .whiteTemperature(let value):
-            let mired = 153 + Int((Double(value) * 301 / 100).rounded(.toNearestOrEven))
+            let mired = connectZMiredRange.lowerBound + Int(
+                (Double(value) * Double(connectZMiredRange.upperBound - connectZMiredRange.lowerBound) / 100)
+                    .rounded(.toNearestOrEven)
+            )
             return try makeConnectZPacket(key: key, target: target, high: 0, low: 3, data: [
                 10, UInt8(mired & 0xff), UInt8(mired >> 8), 2, 0
             ])

@@ -324,7 +324,7 @@ struct PairingView: View {
     }
 
     private var footer: some View {
-        Text("Nastavení jsou experimentální. Stav se automaticky nečte; úspěšný BLE zápis není potvrzením reakce. Scény a Siri nejsou implementované.")
+        Text("Nastavení jsou experimentální. Stav se čte po připojení a po ustálení příkazů; úspěšný BLE zápis není potvrzením reakce. Scény a Siri nejsou implementované.")
             .font(.footnote)
             .foregroundStyle(.white.opacity(0.5))
             .padding(.top, 4)
@@ -557,6 +557,7 @@ struct PowerControls: View {
 
 @MainActor
 struct LightSettingsControls: View {
+    @ObservedObject var store: LibraryStore
     let reading: LightReading?
     let send: (LightCommand) -> Void
     let onError: (Error) -> Void
@@ -567,9 +568,13 @@ struct LightSettingsControls: View {
     @State private var temperatureIsKnown = false
     @State private var isEditing = false
     @State private var needsWhiteSelection = true
+    @State private var selectedColor: LightScene.ColorSettings?
+    @State private var showSaveScene = false
+    @State private var sceneName = ""
 
-    init(reading: LightReading? = nil, send: @escaping (LightCommand) -> Void,
+    init(store: LibraryStore, reading: LightReading? = nil, send: @escaping (LightCommand) -> Void,
          onError: @escaping (Error) -> Void) {
+        self.store = store
         self.reading = reading
         self.send = send
         self.onError = onError
@@ -627,14 +632,104 @@ struct LightSettingsControls: View {
                 VStack(alignment: .leading, spacing: 8) {
                     sectionLabel("Barevné světlo")
                     EGLOCard {
-                        ColorSpectrum(reading: reading, onEditingChanged: { isEditing = $0 },
-                                      onSetting: { send(.setting($0)) }, onError: onError)
+                        ColorSpectrum(reading: reading, selectedColor: selectedColor,
+                                      onEditingChanged: { isEditing = $0 },
+                                      onSetting: { setting in
+                            if case .rgb(let red, let green, let blue) = setting {
+                                selectedColor = .color(red: red, green: green, blue: blue)
+                            }
+                            send(.setting(setting))
+                        }, onError: onError)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                sectionLabel("Scény")
+                EGLOCard {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(store.library.scenes.filter { $0.mode == mode }) { scene in
+                            HStack {
+                                Button(scene.name) { applyScene(scene) }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Button(role: .destructive) {
+                                    do { try store.deleteScene(scene.id) }
+                                    catch { onError(error) }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .frame(width: 44, height: 44)
+                                }
+                                .accessibilityLabel("Smazat scénu \(scene.name)")
+                            }
+                        }
+                        if !store.library.scenes.contains(where: { $0.mode == mode }) {
+                            Text("Zatím žádné scény pro tuto kartu.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button("Uložit aktuální nastavení jako scénu") {
+                            sceneName = ""
+                            showSaveScene = true
+                        }
+                        .disabled(!canSaveScene)
+                        Text(canSaveScene
+                             ? "Scény jsou společné pro všechna světla a skupiny."
+                             : "Před uložením nastav jas a teplotu nebo barvu.")
+                            .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
             }
         }
         .onAppear { applyReading(reading) }
         .onChange(of: reading) { applyReading($0) }
+        .alert("Uložit scénu", isPresented: $showSaveScene) {
+            TextField("Název scény", text: $sceneName)
+            Button("Zrušit", role: .cancel) {}
+            Button("Uložit") { saveScene() }
+                .disabled(sceneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: {
+            Text("Uloží se jas a nastavení vybrané karty pro všechna světla a skupiny.")
+        }
+    }
+
+    private var canSaveScene: Bool {
+        brightnessIsKnown && brightness >= minimumBrightness &&
+            (mode == .white ? temperatureIsKnown : selectedColor != nil)
+    }
+
+    private func saveScene() {
+        guard canSaveScene else {
+            onError(LibraryError.invalidResponse("Nejprve nastav jas a teplotu nebo barvu."))
+            return
+        }
+        let settings: LightScene.ColorSettings
+        if mode == .white {
+            settings = .white(temperature: Int(whiteTemperature))
+        } else if let selectedColor {
+            settings = selectedColor
+        } else {
+            onError(LibraryError.invalidResponse("Nejprve vyber barvu."))
+            return
+        }
+        do {
+            try store.saveScene(LightScene(id: UUID(),
+                                          name: sceneName.trimmingCharacters(in: .whitespacesAndNewlines),
+                                          brightness: Int(brightness), colorSettings: settings))
+        } catch { onError(error) }
+    }
+
+    private func applyScene(_ scene: LightScene) {
+        do { try scene.validate() }
+        catch { onError(error); return }
+        brightness = Double(scene.brightness)
+        brightnessIsKnown = true
+        switch scene.colorSettings {
+        case .white(let temperature):
+            whiteTemperature = Double(temperature)
+            temperatureIsKnown = true
+            needsWhiteSelection = false
+        case .color:
+            selectedColor = scene.colorSettings
+        }
+        send(.scene(scene))
     }
 
     private var minimumBrightness: Double { mode == .white ? 1 : 10 }
@@ -658,7 +753,7 @@ struct LightSettingsControls: View {
     }
 
     private func applyReading(_ reading: LightReading?) {
-        guard let reading, !isEditing else { return }
+        guard let reading, reading != .unknown, !isEditing else { return }
         if let colorMode = reading.colorMode { mode = colorMode }
         if let value = reading.brightness(for: mode) {
             brightness = Double(value)
@@ -671,6 +766,9 @@ struct LightSettingsControls: View {
             temperatureIsKnown = true
         } else {
             temperatureIsKnown = false
+        }
+        if let red = reading.red, let green = reading.green, let blue = reading.blue {
+            selectedColor = .color(red: red, green: green, blue: blue)
         }
     }
 
@@ -790,6 +888,7 @@ private struct WhiteTemperatureControl: View {
 @MainActor
 struct ColorSpectrum: View {
     let reading: LightReading?
+    let selectedColor: LightScene.ColorSettings?
     let onEditingChanged: (Bool) -> Void
     let onSetting: (AwoxLightSetting) -> Void
     let onError: (Error) -> Void
@@ -798,9 +897,11 @@ struct ColorSpectrum: View {
     @State private var displayedColor: Color?
     @State private var isDragging = false
 
-    init(reading: LightReading? = nil, onEditingChanged: @escaping (Bool) -> Void = { _ in },
+    init(reading: LightReading? = nil, selectedColor: LightScene.ColorSettings? = nil,
+         onEditingChanged: @escaping (Bool) -> Void = { _ in },
          onSetting: @escaping (AwoxLightSetting) -> Void, onError: @escaping (Error) -> Void) {
         self.reading = reading
+        self.selectedColor = selectedColor
         self.onEditingChanged = onEditingChanged
         self.onSetting = onSetting
         self.onError = onError
@@ -856,8 +957,12 @@ struct ColorSpectrum: View {
             }
             .frame(height: 220)
         }
-        .onAppear { applyReading(reading) }
+        .onAppear {
+            applyReading(reading)
+            applySelectedColor(selectedColor)
+        }
         .onChange(of: reading) { applyReading($0) }
+        .onChange(of: selectedColor) { applySelectedColor($0) }
     }
 
     private func applyReading(_ reading: LightReading?) {
@@ -867,6 +972,15 @@ struct ColorSpectrum: View {
             hueIsDefined = false
             return
         }
+        displayColor(red: red, green: green, blue: blue)
+    }
+
+    private func applySelectedColor(_ color: LightScene.ColorSettings?) {
+        guard !isDragging, case .color(let red, let green, let blue) = color else { return }
+        displayColor(red: red, green: green, blue: blue)
+    }
+
+    private func displayColor(red: UInt8, green: UInt8, blue: UInt8) {
         displayedColor = Color(red: Double(red) / 255,
                                green: Double(green) / 255,
                                blue: Double(blue) / 255)

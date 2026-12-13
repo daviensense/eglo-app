@@ -239,7 +239,7 @@ private struct LightControlView: View {
                     .disabled(sessions.scanner(for: light.id)?.isAuthenticated != true ||
                               sessions.scanner(for: light.id)?.isBusy == true)
                 }
-                LightSettingsControls(reading: sessions.lightReadings[light.id],
+                LightSettingsControls(store: store, reading: sessions.lightReadings[light.id],
                                       send: send, onError: { error = $0.localizedDescription })
                 DisclosureGroup("Diagnostika stavu") {
                     let log = sessions.statusLogs[light.id] ?? []
@@ -292,7 +292,13 @@ private struct LightControlView: View {
     }
 
     private func send(_ command: LightCommand) {
-        commandQueue.submit(command) { command in
+        let targets = [light.id].compactMap { sessions.scanner(for: $0) }
+        let batchID = commandQueue.id
+        targets.forEach { $0.beginCommandBatch(batchID) }
+        commandQueue.submit(command, onIdle: {
+            targets.forEach { $0.endCommandBatch(batchID) }
+        }) { command in
+            targets.forEach { $0.beginCommandBatch(batchID) }
             let result = await sessions.send(command, to: [light.id], library: store.library)
             if !result.hasPrefix("Příkaz odeslán") { error = result }
         }

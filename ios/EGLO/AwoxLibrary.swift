@@ -33,12 +33,53 @@ struct LightGroup: Codable, Identifiable {
     var lightIDs: [String]
 }
 
+struct LightScene: Codable, Identifiable, Equatable {
+    enum ColorSettings: Codable, Equatable {
+        case white(temperature: Int)
+        case color(red: UInt8, green: UInt8, blue: UInt8)
+    }
+
+    let id: UUID
+    var name: String
+    let brightness: Int
+    let colorSettings: ColorSettings
+
+    var mode: LightColorMode {
+        switch colorSettings {
+        case .white: return .white
+        case .color: return .color
+        }
+    }
+
+    var settings: [AwoxLightSetting] {
+        switch colorSettings {
+        case .white(let temperature):
+            return [.whiteBrightness(brightness), .whiteTemperature(temperature)]
+        case .color(let red, let green, let blue):
+            return [.rgb(red, green, blue), .colorBrightness(brightness)]
+        }
+    }
+
+    func validate() throws {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw LibraryError.invalidResponse("Scéna musí mít název.")
+        }
+        guard (mode == .white ? 1...100 : 10...100).contains(brightness) else {
+            throw LibraryError.invalidResponse("Scéna obsahuje neplatný jas.")
+        }
+        if case .white(let temperature) = colorSettings, !(0...100).contains(temperature) {
+            throw LibraryError.invalidResponse("Scéna obsahuje neplatnou teplotu bílé.")
+        }
+    }
+}
+
 struct LightLibrary: Codable {
     var credentials: [ImportedCredential] = []
     var lights: [ImportedLight] = []
     var groups: [LightGroup] = []
     var peripheralIDs: [String: UUID] = [:]
     var credentialIDs: [String: String] = [:]
+    var scenes: [LightScene] = []
 
     func replacingImport(credentials: [ImportedCredential], lights: [ImportedLight]) -> LightLibrary {
         var updated = self
@@ -54,6 +95,22 @@ struct LightLibrary: Codable {
             return group
         }
         return updated
+    }
+}
+
+extension LightLibrary {
+    private enum CodingKeys: String, CodingKey {
+        case credentials, lights, groups, peripheralIDs, credentialIDs, scenes
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        credentials = try container.decode([ImportedCredential].self, forKey: .credentials)
+        lights = try container.decode([ImportedLight].self, forKey: .lights)
+        groups = try container.decode([LightGroup].self, forKey: .groups)
+        peripheralIDs = try container.decode([String: UUID].self, forKey: .peripheralIDs)
+        credentialIDs = try container.decode([String: String].self, forKey: .credentialIDs)
+        scenes = try container.decodeIfPresent([LightScene].self, forKey: .scenes) ?? []
     }
 }
 
@@ -107,6 +164,23 @@ final class LibraryStore: ObservableObject {
     func deleteGroup(_ id: UUID) throws {
         var updated = library
         updated.groups.removeAll { $0.id == id }
+        try save(updated)
+    }
+
+    func saveScene(_ scene: LightScene) throws {
+        try scene.validate()
+        var updated = library
+        if let index = updated.scenes.firstIndex(where: { $0.id == scene.id }) {
+            updated.scenes[index] = scene
+        } else {
+            updated.scenes.append(scene)
+        }
+        try save(updated)
+    }
+
+    func deleteScene(_ id: UUID) throws {
+        var updated = library
+        updated.scenes.removeAll { $0.id == id }
         try save(updated)
     }
 

@@ -65,7 +65,7 @@ final class AwoxMeshProtocolTests: XCTestCase {
             (.mesh, .rgb(0x12, 0x34, 0x56), "010203702302662469cbcae2eaea630574f13609"),
             (.zigbee, .whiteBrightness(50), "00b551759cdb5685dd335ce598f2c4c7ab"),
             (.zigbee, .colorBrightness(50), "00b551759cdb5685dd335ce598f2c4c7ab"),
-            (.zigbee, .whiteTemperature(50), "00357f20bae4847e872b6ef997774b2a39"),
+            (.zigbee, .whiteTemperature(50), "006bd92ef7029a101cda3c565ae0a7dc17"),
             (.zigbee, .rgb(0xff, 0, 0), "00e39d7c8859755a87c1781cd2439179ad"),
             (.zigbee, .rgb(0x12, 0x34, 0x56), "00453de02575716584c851b382d787d8c4"),
             (.zigbee, .rgb(0x80, 0x80, 0x80), "00b8be39a7e4071bb9d2dad485a281a9fa")
@@ -84,6 +84,26 @@ final class AwoxMeshProtocolTests: XCTestCase {
         let key = Array(UInt8(0)...UInt8(15))
         for setting in [AwoxLightSetting.whiteBrightness(0), .whiteTemperature(101), .colorBrightness(9)] {
             XCTAssertThrowsError(try AwoxMeshProtocol.makeSettingPacket(key: key, target: target, setting: setting, sequence: 1))
+        }
+    }
+
+    func testConnectZTemperatureUsesFullSupportedRangeInBothDirections() throws {
+        let key = Array(UInt8(0)...UInt8(15))
+        let target = try AwoxMeshProtocol.makeTarget(
+            service: .zigbee, mac: "11:22:33:44:55:66", meshID: "4660"
+        )
+        let vectors: [(Int, Int, String, String)] = [
+            (0, 153, "00e95987db472b063364aa1b5862788fe3", "8028a00c5fbb11ac407a805947d813ba41"),
+            (50, 261, "006bd92ef7029a101cda3c565ae0a7dc17", "8091f75841d2068b96ca402b8a50e1002a"),
+            (100, 370, "0028ea839b2c8486b1b81b73019c2343a2", "807c19bbb377c4e68a300ddcb6ede410a8")
+        ]
+        for (percent, mired, command, packet) in vectors {
+            XCTAssertEqual(try AwoxMeshProtocol.makeSettingPacket(
+                key: key, target: target, setting: .whiteTemperature(percent), sequence: 1
+            ), bytes(command))
+            let state = try AwoxMeshProtocol.decodeConnectZStatus(key: key, target: target, packet: bytes(packet))
+            XCTAssertEqual(state.mired, mired)
+            XCTAssertEqual(state.whiteTemperature, percent)
         }
     }
 
@@ -292,11 +312,121 @@ final class AwoxMeshProtocolTests: XCTestCase {
         library.groups = [LightGroup(id: UUID(), name: "Room", lightIDs: [remaining.id, removed.id])]
         library.peripheralIDs = [remaining.id: peripheral, removed.id: UUID()]
         library.credentialIDs = [remaining.id: credential.id, removed.id: credential.id]
+        library.scenes = [LightScene(id: UUID(), name: "Evening", brightness: 40,
+                                    colorSettings: .white(temperature: 100))]
 
         let updated = library.replacingImport(credentials: [credential], lights: [remaining])
         XCTAssertEqual(updated.groups[0].lightIDs, [remaining.id])
         XCTAssertEqual(updated.peripheralIDs, [remaining.id: peripheral])
         XCTAssertEqual(updated.credentialIDs, [remaining.id: credential.id])
+        XCTAssertEqual(updated.scenes, library.scenes)
+    }
+
+    func testScenePersistenceAndExistingLibraryMigration() throws {
+        var library = LightLibrary()
+        library.groups = [LightGroup(id: UUID(), name: "Room", lightIDs: ["Light"])]
+        library.scenes = [
+            LightScene(id: UUID(), name: "Warm", brightness: 20, colorSettings: .white(temperature: 100)),
+            LightScene(id: UUID(), name: "Blue", brightness: 80, colorSettings: .color(red: 0, green: 0, blue: 255))
+        ]
+        let data = try JSONEncoder().encode(library)
+        let restored = try JSONDecoder().decode(LightLibrary.self, from: data)
+        XCTAssertEqual(restored.scenes, library.scenes)
+        XCTAssertEqual(restored.groups.first?.id, library.groups.first?.id)
+
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacy.removeValue(forKey: "scenes")
+        let migrated = try JSONDecoder().decode(
+            LightLibrary.self, from: JSONSerialization.data(withJSONObject: legacy)
+        )
+        XCTAssertTrue(migrated.scenes.isEmpty)
+        XCTAssertEqual(migrated.groups.first?.id, library.groups.first?.id)
+
+        legacy["scenes"] = "invalid"
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            LightLibrary.self, from: JSONSerialization.data(withJSONObject: legacy)
+        ))
+    }
+
+    @MainActor
+    func testScenesApplyBothSettingsWithoutPowerCommandsOnBothProtocols() async throws {
+        for service in [AwoxService.mesh, .zigbee] {
+            let session = FakeLightCommandSession()
+            let white = LightScene(id: UUID(), name: "Warm", brightness: 30,
+                                   colorSettings: .white(temperature: 100))
+            try await LightCommandRunner.send(.scene(white), using: session, pairing: testPairing(service: service))
+            XCTAssertEqual(session.events, ["connect", "white:30", "temperature:100"])
+            XCTAssertEqual(session.commandedColorMode, .white)
+            session.events.removeAll()
+            let color = LightScene(id: UUID(), name: "Blue", brightness: 70,
+                                   colorSettings: .color(red: 0, green: 0, blue: 255))
+            var settings: [String] = []
+            session.onSetting = { setting in
+                switch setting {
+                case .rgb(let red, let green, let blue): settings.append("rgb:\(red),\(green),\(blue)")
+                case .colorBrightness(let value): settings.append("brightness:\(value)")
+                default: XCTFail("Unexpected scene setting")
+                }
+            }
+            try await LightCommandRunner.send(.scene(color), using: session, pairing: testPairing(service: service))
+            XCTAssertEqual(settings, ["rgb:0,0,255", "brightness:70"])
+            XCTAssertEqual(session.commandedColorMode, .color)
+        }
+    }
+
+    @MainActor
+    func testInvalidOrInterruptedScenesDoNotSendRemainingSettings() async throws {
+        let session = FakeLightCommandSession()
+        for scene in [
+            LightScene(id: UUID(), name: " ", brightness: 50, colorSettings: .white(temperature: 50)),
+            LightScene(id: UUID(), name: "Invalid", brightness: 50, colorSettings: .white(temperature: 101)),
+            LightScene(id: UUID(), name: "Invalid", brightness: 9, colorSettings: .color(red: 1, green: 2, blue: 3))
+        ] {
+            do {
+                try await LightCommandRunner.send(.scene(scene), using: session, pairing: testPairing())
+                XCTFail("Invalid scene must be rejected")
+            } catch {
+                XCTAssertEqual(session.events, ["connect"])
+            }
+        }
+        session.events.removeAll()
+        let scene = LightScene(id: UUID(), name: "Warm", brightness: 50, colorSettings: .white(temperature: 100))
+        session.failSetting = true
+        do {
+            try await LightCommandRunner.send(.scene(scene), using: session, pairing: testPairing())
+            XCTFail("A failed setting must stop the scene")
+        } catch {
+            XCTAssertEqual(session.events, ["white:50"])
+        }
+        session.events.removeAll()
+        session.failSetting = false
+        session.onSetting = { _ in session.commandGeneration += 1 }
+        do {
+            try await LightCommandRunner.send(.scene(scene), using: session, pairing: testPairing())
+            XCTFail("Background transition must stop the scene")
+        } catch {
+            XCTAssertEqual(session.events, ["white:50"])
+        }
+    }
+
+    @MainActor
+    func testSharedSceneReachesConnectedGroupMembersDespiteOfflineMember() async {
+        let telink = FakeLightCommandSession()
+        let zigbee = FakeLightCommandSession()
+        let offline = FakeLightCommandSession()
+        telink.isAuthenticated = true
+        zigbee.isAuthenticated = true
+        let scene = LightScene(id: UUID(), name: "Warm", brightness: 40, colorSettings: .white(temperature: 100))
+        let outcomes = await LightCommandRunner.sendToAll(.scene(scene), targets: [
+            ("Telink", testPairing(service: .mesh), telink),
+            ("Connect.Z", testPairing(service: .zigbee), zigbee),
+            ("Offline", testPairing(), offline)
+        ], allowReconnect: false)
+        XCTAssertEqual(telink.events, ["white:40", "temperature:100"])
+        XCTAssertEqual(zigbee.events, ["white:40", "temperature:100"])
+        XCTAssertTrue(offline.events.isEmpty)
+        XCTAssertEqual(outcomes.filter { $0.error == nil }.count, 2)
+        XCTAssertNotNil(outcomes.first { $0.lightName == "Offline" }?.error)
     }
 
     func testCloudImportBuildsRequestsAndFetchesEveryPage() async throws {
@@ -588,6 +718,135 @@ final class AwoxMeshProtocolTests: XCTestCase {
         XCTAssertEqual(received, ["10:true", "80:true", "power", "90:false"])
     }
 
+    func testStatusPolicyAcceptsPassiveReportsButProtectsPendingCommandsAndSettling() {
+        var policy = LightStatusPolicy()
+        let queueID = UUID()
+        let commandID = UUID()
+        XCTAssertTrue(policy.acceptsReports(at: 0))
+        policy.beginCommandBatch(queueID)
+        policy.beginCommandBatch(queueID)
+        policy.beginCommandBatch(commandID)
+        XCTAssertFalse(policy.acceptsReports(at: 100))
+        XCTAssertFalse(policy.endCommandBatch(commandID, at: 10))
+        XCTAssertFalse(policy.acceptsReports(at: 100))
+        XCTAssertTrue(policy.endCommandBatch(queueID, at: 20))
+        XCTAssertFalse(policy.acceptsReports(at: 20.999))
+        XCTAssertTrue(policy.acceptsReports(at: 21))
+        XCTAssertFalse(policy.endCommandBatch(queueID, at: 30))
+        XCTAssertTrue(policy.acceptsReports(at: 30))
+    }
+
+    func testNewCommandRestartsSettlingAndDisconnectDiscardsOldBatches() {
+        var policy = LightStatusPolicy()
+        let first = UUID()
+        let second = UUID()
+        policy.beginCommandBatch(first)
+        XCTAssertTrue(policy.endCommandBatch(first, at: 10))
+        policy.beginCommandBatch(second)
+        XCTAssertFalse(policy.acceptsReports(at: 11))
+        XCTAssertTrue(policy.endCommandBatch(second, at: 12))
+        XCTAssertFalse(policy.acceptsReports(at: 12.999))
+        XCTAssertTrue(policy.acceptsReports(at: 13))
+        policy.beginCommandBatch(first)
+        policy.reset()
+        XCTAssertFalse(policy.endCommandBatch(first, at: 14))
+        XCTAssertTrue(policy.acceptsReports(at: 14))
+    }
+
+    @MainActor
+    func testSceneSuppressesReportsUntilBothSettingsFinishAndReleasesOnFailure() async throws {
+        let session = FakeLightCommandSession()
+        let scene = LightScene(id: UUID(), name: "Warm", brightness: 40, colorSettings: .white(temperature: 100))
+        session.onConnection = {
+            XCTAssertFalse(session.statusPolicy.acceptsReports(at: 100))
+            XCTAssertEqual(session.statusRefreshesScheduled, 0)
+        }
+        session.onSetting = { _ in
+            XCTAssertFalse(session.statusPolicy.acceptsReports(at: 100))
+            XCTAssertEqual(session.statusRefreshesScheduled, 0)
+        }
+        try await LightCommandRunner.send(.scene(scene), using: session, pairing: testPairing(service: .zigbee))
+        XCTAssertEqual(session.events, ["connect", "white:40", "temperature:100"])
+        XCTAssertEqual(session.statusRefreshesScheduled, 1)
+        XCTAssertFalse(session.statusPolicy.acceptsReports(at: 0.999))
+        XCTAssertTrue(session.statusPolicy.acceptsReports(at: 1))
+
+        session.failSetting = true
+        session.onSetting = { _ in XCTAssertFalse(session.statusPolicy.acceptsReports(at: 100)) }
+        do {
+            try await LightCommandRunner.send(.scene(scene), using: session, pairing: testPairing())
+            XCTFail("Failed setting must stop the scene")
+        } catch {
+            XCTAssertEqual(session.statusRefreshesScheduled, 2)
+            XCTAssertTrue(session.statusPolicy.acceptsReports(at: 1))
+        }
+    }
+
+    @MainActor
+    func testQueueSchedulesOnlyOneSnapshotAfterAllCommandsIncludingCoalescedValues() async {
+        let queue = LightCommandQueue()
+        let session = FakeLightCommandSession()
+        session.isAuthenticated = true
+        let idle = expectation(description: "all commands finished")
+        session.beginCommandBatch(queue.id)
+        let action: @MainActor (LightCommand) async -> Void = { command in
+            do {
+                try await LightCommandRunner.send(command, using: session, pairing: self.testPairing())
+            } catch {
+                XCTFail("Unexpected command failure: \(error)")
+            }
+            XCTAssertFalse(session.statusPolicy.acceptsReports(at: 100))
+            XCTAssertEqual(session.statusRefreshesScheduled, 0)
+        }
+        queue.submit(.whiteBrightness(20, temperature: 50), onIdle: {
+            session.endCommandBatch(queue.id)
+        }, action: action)
+        queue.submit(.whiteBrightness(80, temperature: 50), onIdle: {
+            session.endCommandBatch(queue.id)
+        }, action: action)
+        queue.submit(.power(false), onIdle: {
+            session.endCommandBatch(queue.id)
+            idle.fulfill()
+        }, action: action)
+        await fulfillment(of: [idle], timeout: 2)
+        XCTAssertEqual(session.events, ["white:80", "off"])
+        XCTAssertEqual(session.statusRefreshesScheduled, 1)
+        XCTAssertFalse(session.statusPolicy.acceptsReports(at: 0.999))
+        XCTAssertTrue(session.statusPolicy.acceptsReports(at: 1))
+    }
+
+    @MainActor
+    func testCancellingPendingCommandsStillReleasesStatusProtectionAfterCurrentCommand() async {
+        let queue = LightCommandQueue()
+        let session = FakeLightCommandSession()
+        session.isAuthenticated = true
+        session.beginCommandBatch(queue.id)
+        let started = expectation(description: "current command started")
+        let idle = expectation(description: "cancelled queue drained")
+        var resume: CheckedContinuation<Void, Never>?
+        queue.submit(.power(true), onIdle: {
+            session.endCommandBatch(queue.id)
+            idle.fulfill()
+        }) { _ in
+            await withCheckedContinuation { continuation in
+                resume = continuation
+                started.fulfill()
+            }
+        }
+        await fulfillment(of: [started], timeout: 1)
+        queue.submit(.power(false), onIdle: {
+            session.endCommandBatch(queue.id)
+        }) { _ in
+            XCTFail("Cancelled command must not run")
+        }
+        queue.cancelPending()
+        XCTAssertFalse(session.statusPolicy.acceptsReports(at: 100))
+        resume?.resume()
+        await fulfillment(of: [idle], timeout: 1)
+        XCTAssertEqual(session.statusRefreshesScheduled, 1)
+        XCTAssertTrue(session.statusPolicy.acceptsReports(at: 1))
+    }
+
     @MainActor
     func testBrightnessQueueKeepsLatestValueUntilSafeWrite() async throws {
         for color in [false, true] {
@@ -727,9 +986,21 @@ final class AwoxMeshProtocolTests: XCTestCase {
         var failSetting = false
         var failTemperature = false
         var onSetting: (@MainActor (AwoxLightSetting) async -> Void)?
+        var onConnection: (@MainActor () -> Void)?
         var events: [String] = []
+        var statusPolicy = LightStatusPolicy()
+        var statusRefreshesScheduled = 0
+
+        func beginCommandBatch(_ id: UUID) {
+            statusPolicy.beginCommandBatch(id)
+        }
+
+        func endCommandBatch(_ id: UUID) {
+            if statusPolicy.endCommandBatch(id, at: 0), isAuthenticated { statusRefreshesScheduled += 1 }
+        }
 
         func ensureConnected(_ pairing: PairedLight, allowReconnect: Bool) async throws {
+            onConnection?()
             guard !isAuthenticated else { return }
             guard allowReconnect else { throw Failure.connection }
             events.append("connect")

@@ -105,7 +105,7 @@ struct GroupControlView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
-                    LightSettingsControls(reading: groupReading, send: send,
+                    LightSettingsControls(store: store, reading: groupReading, send: send,
                                           onError: { error = $0.localizedDescription })
                 }
                 .padding(.horizontal, 20)
@@ -159,7 +159,13 @@ struct GroupControlView: View {
     private func send(_ command: LightCommand) {
         let group = currentGroup
         let library = store.library
-        commandQueue.submit(command) { command in
+        let targets = group.lightIDs.compactMap { sessions.scanner(for: $0) }
+        let batchID = commandQueue.id
+        targets.forEach { $0.beginCommandBatch(batchID) }
+        commandQueue.submit(command, onIdle: {
+            targets.forEach { $0.endCommandBatch(batchID) }
+        }) { command in
+            targets.forEach { $0.beginCommandBatch(batchID) }
             let result = await sessions.send(command, to: group.lightIDs, library: library,
                                              allowReconnect: false)
             if !result.hasPrefix("Příkaz odeslán") {

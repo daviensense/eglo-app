@@ -187,7 +187,15 @@ disconnect. On returning to the foreground it reconnects remembered lights; a pa
 progress must be started again. A competing app may still hold a lamp's connection, so
 reconnection is not guaranteed until that app releases it.
 
-Experimental status readback requests a fresh snapshot after authentication and commands.
+Experimental status readback requests a fresh snapshot after authentication (including
+launch and reconnection), when **Načíst stav** / the group's refresh button is tapped,
+and once after the complete command queue has drained followed by one second of inactivity.
+Multi-setting scenes and white-mode changes finish before that inactivity interval begins.
+There is no periodic polling. New commands cancel the pending snapshot and suppress
+incoming reports from the time they are queued until the inactivity interval ends, so
+delayed replies cannot overwrite settings being adjusted.
+Outside that interval, unsolicited status notifications are applied without sending any
+query. Reports also update the session's known colour mode when another controller changes it.
 Like the Telink iOS SDK, the app subscribes to characteristic `1911` as soon as it is
 discovered (when it advertises notifications). After login and before every status query it
 writes `0x01` to `1911`, as the Telink SDK and the Connect.Z reference client do. Telink
@@ -196,21 +204,27 @@ matched to the light's mesh address. Connect.Z sends a broadcast `0x0A` query an
 `0x80`/`0x82` notifications. Reports from other mesh devices are ignored. If no notification
 arrives within three seconds and `1911` is readable, the app reads it directly once.
 Commands can be sent while the app waits for a reply.
+If a status operation is already in progress, a new command cancels its remaining steps
+and any direct-read wait. Only an already submitted GATT write must finish before the
+command can reuse the write continuation; the normal 340 ms write gap still applies.
 The readings are applied to the power controls and light settings automatically. Connect.Z responses provide
 power/mode, brightness and either white temperature or colour; the app maps those values
 into the same controls used by Telink. Group settings are prefilled only when all members
 have matching readings. A read failure or disconnection makes the power state unknown; no
-successful write is treated as confirmation. Notifications can update a snapshot, but the
-app does not poll continuously; controls retain their last values if readback is unavailable. Some Connect.Z
-models lack the standard notification descriptor; Core Bluetooth does not expose the
+successful write is treated as confirmation. Notifications can update a snapshot without
+polling; controls retain their last values if readback is unavailable.
+Changes from another controller are visible only if the lamp
+reports them; otherwise refresh manually. Failed snapshots are reported and do not start
+a repeating retry loop.
+Some Connect.Z models lack the standard notification descriptor; Core Bluetooth does not expose the
 low-level notification registration used by Linux gatttool. For those models the app reports
 readback as unavailable rather than treating a write or an unrelated read as confirmation.
 Even on other models, readback must be verified on the intended iPhone and firmware.
 
 Each light screen has a collapsible **Diagnostika stavu** section listing the last 40
 status events: `1911` properties, CCCD presence, notification subscription result, sent
-queries and every received status packet. Undecodable packets include their raw bytes and
-the decrypted payload (light state only; no session key or credentials). Use
+queries, received status packets and reports ignored during adjustment. Undecodable packets
+include their raw bytes and the decrypted payload (light state only; no session key or credentials). Use
 **Kopírovat diagnostiku** to share the log when readback fails.
 
 Readback behavior is based on [AwoX Telink status handling](https://github.com/fsaris/home-assistant-awox/blob/main/custom_components/awox/awoxmeshlight/__init__.py),
@@ -225,12 +239,24 @@ members receive subsequent commands; missed commands are not replayed. The app r
 partial failures, but Bluetooth scheduling and device firmware prevent guaranteeing
 simultaneous reaction or successful delivery. Check the lights after a group action. The
 group screen shows each member's last readback and fills shared power/settings controls
-only when the members agree. It does not average differing values; there is no scene support
-or Siri integration.
+only when the members agree. It does not average differing values. There is no Siri integration.
+
+The bottom of each **Bílé** and **Barevné** tab lists shared scenes for that mode. Set or
+read the brightness and white temperature / RGB colour, then use **Uložit aktuální nastavení
+jako scénu** and enter a name. Scenes are stored in the same local Keychain library and
+remain available after restarting the app and refreshing the cloud import. They are shared
+across every light and group, not tied to the light on which they were created.
+Tap a scene to send its brightness and temperature / colour to the selected light or
+connected group members; this does not automatically turn lights on. Use the trash button
+to remove a scene everywhere. A failed setting stops the remaining scene commands for
+that member and is reported using the existing single-light/group error handling.
 
 On/Off, brightness, relative white temperature and RGB use the classic Telink and Connect.Z
 packet formats. The single brightness slider uses the selected **Bílé** or **Barevné**
-tab. Selecting a tab alone sends nothing. Telink uses the corresponding brightness
+tab. On iOS, Connect.Z white temperature maps 0–100% to 153–370 mired (approximately
+6500–2700 K) in both commands and readback, rather than using the unsupported 454-mired
+endpoint that made the warmest setting read back as 72%.
+Selecting a tab alone sends nothing. Telink uses the corresponding brightness
 command as before. For Connect.Z, changing white brightness sends brightness first alongside
 the other group members, then sends the selected white temperature when a white-mode switch
 is needed; if the temperature is unknown, the midpoint (50%) is used. The first white
