@@ -80,6 +80,7 @@ struct LightLibrary: Codable {
     var peripheralIDs: [String: UUID] = [:]
     var credentialIDs: [String: String] = [:]
     var scenes: [LightScene] = []
+    var automations: [AutomationPlan] = []
 
     func replacingImport(credentials: [ImportedCredential], lights: [ImportedLight]) -> LightLibrary {
         var updated = self
@@ -100,7 +101,7 @@ struct LightLibrary: Codable {
 
 extension LightLibrary {
     private enum CodingKeys: String, CodingKey {
-        case credentials, lights, groups, peripheralIDs, credentialIDs, scenes
+        case credentials, lights, groups, peripheralIDs,         credentialIDs, scenes, automations
     }
 
     init(from decoder: Decoder) throws {
@@ -111,6 +112,7 @@ extension LightLibrary {
         peripheralIDs = try container.decode([String: UUID].self, forKey: .peripheralIDs)
         credentialIDs = try container.decode([String: String].self, forKey: .credentialIDs)
         scenes = try container.decodeIfPresent([LightScene].self, forKey: .scenes) ?? []
+                automations = try container.decodeIfPresent([AutomationPlan].self, forKey: .automations) ?? []
     }
 }
 
@@ -130,6 +132,8 @@ enum LibraryError: LocalizedError {
 
 @MainActor
 final class LibraryStore: ObservableObject {
+    static let shared = LibraryStore()
+
     @Published private(set) var library = LightLibrary()
     @Published private(set) var error: String?
 
@@ -138,6 +142,7 @@ final class LibraryStore: ObservableObject {
     init() {
         do {
             try load()
+            WidgetSnapshot(library: library).save()
         } catch {
             self.error = error.localizedDescription
         }
@@ -194,6 +199,23 @@ final class LibraryStore: ObservableObject {
         try save(updated)
     }
 
+    func saveAutomation(_ plan: AutomationPlan) throws {
+        try plan.validate()
+        var updated = library
+        if let index = updated.automations.firstIndex(where: { $0.id == plan.id }) {
+            updated.automations[index] = plan
+        } else {
+            updated.automations.append(plan)
+        }
+        try save(updated)
+    }
+
+    func deleteAutomation(_ id: UUID) throws {
+        var updated = library
+        updated.automations.removeAll { $0.id == id }
+        try save(updated)
+    }
+
     func forgetAssociation(_ lightID: String) throws {
         var updated = library
         updated.peripheralIDs.removeValue(forKey: lightID)
@@ -226,11 +248,16 @@ final class LibraryStore: ObservableObject {
             throw LibraryError.invalidResponse("Knihovnu nelze přepsat, protože se nepodařilo načtení: \(error)")
         }
         let data = try JSONEncoder().encode(value)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        // Automations run while the phone is locked, so the library must stay readable after the first unlock.
+        let accessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemUpdate(query as CFDictionary, [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: accessible
+        ] as CFDictionary)
         if status == errSecItemNotFound {
             var item = query
             item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            item[kSecAttrAccessible as String] = accessible
             let addStatus = SecItemAdd(item as CFDictionary, nil)
             guard addStatus == errSecSuccess else { throw LibraryError.keychain(addStatus) }
         } else if status != errSecSuccess {
@@ -238,6 +265,7 @@ final class LibraryStore: ObservableObject {
         }
         library = value
         error = nil
+        WidgetSnapshot(library: value).save()
     }
 }
 

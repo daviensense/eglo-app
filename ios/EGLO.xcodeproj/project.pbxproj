@@ -20,6 +20,16 @@
 		A1000000000000000000000C /* OpenEGLOIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000B /* OpenEGLOIntent.swift */; };
 		A1000000000000000000000D /* EGLOControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000C /* EGLOControl.swift */; };
 		A1000000000000000000000E /* EGLOControl.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = C10000000000000000000003 /* EGLOControl.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, CodeSignOnCopy, ); }; };
+		A10000000000000000000010 /* AutomationPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000010 /* AutomationPlan.swift */; };
+		A10000000000000000000011 /* AutomationPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000010 /* AutomationPlan.swift */; };
+		A10000000000000000000012 /* SceneSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000011 /* SceneSupport.swift */; };
+		A10000000000000000000013 /* SceneSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000011 /* SceneSupport.swift */; };
+		A10000000000000000000014 /* AutomationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000012 /* AutomationService.swift */; };
+		A10000000000000000000015 /* AutomationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* AutomationView.swift */; };
+		A10000000000000000000016 /* AutomationIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* AutomationIntents.swift */; };
+		A10000000000000000000017 /* AwoxMeshProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* AwoxMeshProtocol.swift */; };
+		A10000000000000000000018 /* AwoxLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* AwoxLibrary.swift */; };
+		A10000000000000000000019 /* BluetoothScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* BluetoothScanner.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -50,6 +60,14 @@
 		B1000000000000000000000B /* OpenEGLOIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenEGLOIntent.swift; sourceTree = "<group>"; };
 		B1000000000000000000000C /* EGLOControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EGLOControl.swift; sourceTree = "<group>"; };
 		B1000000000000000000000D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000000000000000000010 /* AutomationPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationPlan.swift; sourceTree = "<group>"; };
+		B10000000000000000000011 /* SceneSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneSupport.swift; sourceTree = "<group>"; };
+		B10000000000000000000012 /* AutomationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationService.swift; sourceTree = "<group>"; };
+		B10000000000000000000013 /* AutomationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationView.swift; sourceTree = "<group>"; };
+		B10000000000000000000014 /* AutomationIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationIntents.swift; sourceTree = "<group>"; };
+		B10000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000000000000000000016 /* EGLO.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = EGLO.entitlements; sourceTree = "<group>"; };
+		B10000000000000000000017 /* EGLOControl.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = EGLOControl.entitlements; sourceTree = "<group>"; };
 		C10000000000000000000001 /* EGLO.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EGLO.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C10000000000000000000002 /* EGLOTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EGLOTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C10000000000000000000003 /* EGLOControl.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = EGLOControl.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -83,6 +101,13 @@
 				B10000000000000000000008 /* LibraryView.swift */,
 				B10000000000000000000009 /* GroupControlView.swift */,
 				B1000000000000000000000B /* OpenEGLOIntent.swift */,
+				B10000000000000000000010 /* AutomationPlan.swift */,
+				B10000000000000000000011 /* SceneSupport.swift */,
+				B10000000000000000000012 /* AutomationService.swift */,
+				B10000000000000000000013 /* AutomationView.swift */,
+				B10000000000000000000014 /* AutomationIntents.swift */,
+				B10000000000000000000015 /* Info.plist */,
+				B10000000000000000000016 /* EGLO.entitlements */,
 				B1000000000000000000000A /* Assets.xcassets */,
 			);
 			path = EGLO;
@@ -111,6 +136,7 @@
 			children = (
 				B1000000000000000000000C /* EGLOControl.swift */,
 				B1000000000000000000000D /* Info.plist */,
+				B10000000000000000000017 /* EGLOControl.entitlements */,
 			);
 			path = EGLOControl;
 			sourceTree = "<group>";
@@ -242,6 +268,11 @@
 				A10000000000000000000008 /* LibraryView.swift in Sources */,
 				A10000000000000000000009 /* GroupControlView.swift in Sources */,
 				A1000000000000000000000B /* OpenEGLOIntent.swift in Sources */,
+				A10000000000000000000010 /* AutomationPlan.swift in Sources */,
+				A10000000000000000000012 /* SceneSupport.swift in Sources */,
+				A10000000000000000000014 /* AutomationService.swift in Sources */,
+				A10000000000000000000015 /* AutomationView.swift in Sources */,
+				A10000000000000000000016 /* AutomationIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -259,6 +290,11 @@
 			files = (
 				A1000000000000000000000C /* OpenEGLOIntent.swift in Sources */,
 				A1000000000000000000000D /* EGLOControl.swift in Sources */,
+				A10000000000000000000011 /* AutomationPlan.swift in Sources */,
+				A10000000000000000000013 /* SceneSupport.swift in Sources */,
+				A10000000000000000000017 /* AwoxMeshProtocol.swift in Sources */,
+				A10000000000000000000018 /* AwoxLibrary.swift in Sources */,
+				A10000000000000000000019 /* BluetoothScanner.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -298,6 +334,8 @@
 		J10000000000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = EGLO/EGLO.entitlements;
+				INFOPLIST_FILE = EGLO/Info.plist;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -316,6 +354,8 @@
 		J10000000000000000000002 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = EGLO/EGLO.entitlements;
+				INFOPLIST_FILE = EGLO/Info.plist;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = EGLO;
@@ -387,6 +427,7 @@
 		J10000000000000000000007 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = EGLOControl/EGLOControl.entitlements;
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = EGLOControl/Info.plist;
@@ -404,6 +445,7 @@
 		J10000000000000000000008 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = EGLOControl/EGLOControl.entitlements;
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = EGLOControl/Info.plist;

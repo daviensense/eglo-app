@@ -1,7 +1,20 @@
+import AppIntents
 import SwiftUI
+import UIKit
+
+@MainActor
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        AutomationService.shared.start(launchedByBluetooth: launchOptions?[.bluetoothCentrals] != nil)
+        return true
+    }
+}
 
 @main
 struct EGLOApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -13,8 +26,8 @@ struct EGLOApp: App {
 @MainActor
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var library = LibraryStore()
-    @StateObject private var sessions = LightSessionManager()
+    @StateObject private var library = LibraryStore.shared
+    @StateObject private var sessions = LightSessionManager.shared
     @State private var showLibrary = false
     @State private var pendingPairing: PairingSelection?
     @State private var pairing: PairingSelection?
@@ -104,13 +117,22 @@ struct ContentView: View {
         }
         .tint(EGLOTheme.accent)
         .onAppear {
-            if scenePhase == .background { sessions.setInBackground(true) }
-            else if scenePhase == .active { sessions.setInBackground(false) }
-            sessions.synchronize(with: library.library)
+            applyPhase(scenePhase)
+            EGLOShortcuts.updateAppShortcutParameters()
         }
-        .onChange(of: scenePhase) { phase in
-            if phase == .background { sessions.setInBackground(true) }
-            else if phase == .active { sessions.setInBackground(false) }
+        .onChange(of: scenePhase) { applyPhase($0) }
+        .onChange(of: library.library.scenes) { _ in EGLOShortcuts.updateAppShortcutParameters() }
+        .onChange(of: library.library.groups.map(\.id)) { _ in EGLOShortcuts.updateAppShortcutParameters() }
+    }
+
+    private func applyPhase(_ phase: ScenePhase) {
+        if phase == .background {
+            AutomationService.shared.enterBackground()
+            sessions.setInBackground(true)
+        } else if phase == .active {
+            sessions.synchronize(with: library.library)
+            sessions.setInBackground(false)
+            AutomationService.shared.enterForeground()
         }
     }
 

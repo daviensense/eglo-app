@@ -12,6 +12,8 @@ struct LibraryView: View {
     @State private var lightAwaitingCredential: ImportedLight?
     @State private var selectedGroup: LightGroup?
     @State private var editingGroup: LightGroup?
+    @State private var editingPlan: AutomationPlan?
+    @State private var lightToUnpair: ImportedLight?
     @State private var error: String?
 
     var body: some View {
@@ -36,31 +38,40 @@ struct LibraryView: View {
                     }
                     ForEach(store.library.lights) { light in
                         let isPaired = isAssociated(light)
-                        Button { if !isPaired { choose(light) } } label: {
-                            HStack {
-                                Image(systemName: "lightbulb.fill").foregroundStyle(EGLOTheme.accent)
-                                VStack(alignment: .leading) {
-                                    Text(light.title).foregroundStyle(.primary)
-                                    Text(light.type.isEmpty ? "Neznámý typ" : light.type)
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if isPaired {
-                                    HStack(spacing: 4) {
-                                        Circle().fill(.green).frame(width: 6, height: 6)
-                                        Text("Spárováno")
+                        HStack {
+                            Button { if !isPaired { choose(light) } } label: {
+                                HStack {
+                                    Image(systemName: "lightbulb.fill").foregroundStyle(EGLOTheme.accent)
+                                    VStack(alignment: .leading) {
+                                        Text(light.title).foregroundStyle(.primary)
+                                        Text(light.type.isEmpty ? "Neznámý typ" : light.type)
+                                            .font(.caption).foregroundStyle(.secondary)
                                     }
-                                    .font(.caption2).foregroundStyle(.green)
-                                } else {
-                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                    Spacer()
+                                    if isPaired {
+                                        HStack(spacing: 4) {
+                                            Circle().fill(.green).frame(width: 6, height: 6)
+                                            Text("Spárováno")
+                                        }
+                                        .font(.caption2).foregroundStyle(.green)
+                                    } else {
+                                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                    }
                                 }
+                            }
+                            .buttonStyle(.borderless)
+                            if store.library.peripheralIDs[light.id] != nil {
+                                Button("Odpárovat", role: .destructive) {
+                                    lightToUnpair = light
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Odpárovat \(light.title)")
                             }
                         }
                         .swipeActions {
                             if store.library.peripheralIDs[light.id] != nil {
                                 Button("Zrušit přiřazení", role: .destructive) {
-                                    do { try store.forgetAssociation(light.id) }
-                                    catch { self.error = error.localizedDescription }
+                                    lightToUnpair = light
                                 }
                             }
                         }
@@ -88,6 +99,7 @@ struct LibraryView: View {
                     } label: { Label("Vytvořit skupinu", systemImage: "plus") }
                     .disabled(store.library.lights.isEmpty)
                 }
+                AutomationSections(store: store, editing: $editingPlan, error: $error)
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
@@ -114,8 +126,24 @@ struct LibraryView: View {
                 }
             }
             .fullScreenCover(item: $editingGroup) { group in GroupEditor(store: store, initialGroup: group) }
+            .sheet(item: $editingPlan) { plan in AutomationEditor(store: store, initialPlan: plan) }
             .fullScreenCover(item: $selectedGroup) { group in
                 GroupControlView(store: store, sessions: sessions, group: group)
+            }
+            .confirmationDialog("Odpárovat světlo?", isPresented: Binding(
+                get: { lightToUnpair != nil }, set: { if !$0 { lightToUnpair = nil } }
+            ), titleVisibility: .visible) {
+                Button("Odpárovat", role: .destructive) {
+                    guard let light = lightToUnpair else { return }
+                    do {
+                        try store.forgetAssociation(light.id)
+                        sessions.synchronize(with: store.library)
+                    } catch { self.error = error.localizedDescription }
+                    lightToUnpair = nil
+                }
+                Button("Zrušit", role: .cancel) { lightToUnpair = nil }
+            } message: {
+                Text("Odstraní se pouze přiřazení v této aplikaci. Světlo zůstane v AwoX síti i ve skupinách.")
             }
             .alert("Chyba", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) { error = nil }

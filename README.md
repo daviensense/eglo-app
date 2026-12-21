@@ -149,7 +149,8 @@ Select the correct AwoX Smart Control or HomeControl endpoint, and submit your a
 password to import lights and mesh credentials directly from AwoX over HTTPS. The request
 is explicit, redirects are rejected, and the account password and cloud session token
 are not saved. Mesh credentials, imported device data, groups and BLE associations are
-stored together in the iOS Keychain with `WhenUnlockedThisDeviceOnly` protection: they
+stored together in the iOS Keychain with `AfterFirstUnlockThisDeviceOnly` protection (readable by
+automations while the phone is locked, but only after the first unlock following a restart): they
 are not migrated to another device through a backup. Import is not repeated on launch;
 use **Aktualizovat z AwoX cloudu** to refresh the list. A failed import leaves the old
 library intact. Refresh removes group members no longer present in the returned list.
@@ -176,7 +177,9 @@ excluded. The list can therefore include unrelated devices. If nothing is found,
 shows a message and Bluetooth status. Confirm the intended
 physical light before pairing; leave only that light powered on for the first mapping and
 do not reset it. After successful authentication the app remembers the iOS peripheral
-identifier. Swipe a paired light to remove an incorrect association and pair it again.
+identifier. Use **Odpárovat** next to a paired light (or swipe it) to remove its association
+from this app and disconnect it. This does not reset the light, remove it from its AwoX
+network or delete it from groups; it can be paired again.
 
 On launch, the app opens persistent BLE sessions for associated lights. If a lamp is
 temporarily unavailable, the app keeps scanning for its remembered peripheral and retries
@@ -239,7 +242,7 @@ members receive subsequent commands; missed commands are not replayed. The app r
 partial failures, but Bluetooth scheduling and device firmware prevent guaranteeing
 simultaneous reaction or successful delivery. Check the lights after a group action. The
 group screen shows each member's last readback and fills shared power/settings controls
-only when the members agree. It does not average differing values. There is no Siri integration.
+only when the members agree. It does not average differing values.
 
 The bottom of each **Bílé** and **Barevné** tab lists shared scenes for that mode. Set or
 read the brightness and white temperature / RGB colour, then use **Uložit aktuální nastavení
@@ -251,17 +254,40 @@ connected group members; this does not automatically turn lights on. Use the tra
 to remove a scene everywhere. A failed setting stops the remaining scene commands for
 that member and is reported using the existing single-light/group error handling.
 
+### Widgets, Siri and automations
+
+- **Widget** (small/medium): touch and hold the Home Screen, add EGLO **Scéna světel**, edit it and choose a
+  light/group and a scene. Tapping runs the scene without opening the app (power on, then the scene). The
+  background follows the scene colour (RGB colour, or cool-to-warm for white scenes). The widget's choices come from
+  a non-secret snapshot (names and scene colours) in the App Group `group.cz.eglo.lights`. The widget briefly shows
+  the delivery result, including partially available groups. Credentials stay in the
+  Keychain and BLE runs in the app process. Sideloading tools must support App Groups, otherwise the pickers stay
+  empty. iOS requires an unlocked device for widget buttons.
+- **Siri/Shortcuts**: the action **Spustit scénu** takes a light/group and a scene; "Run <scene> with EGLO" works out
+  of the box. For your own command, add the action in the Shortcuts app and name the shortcut; its name is the
+  phrase. Siri does not accept Czech phrases for App Shortcuts.
+- **Automation plans** (**Moje světla → Automatizace**): stages with a start time, target brightness and white
+  temperature and a smooth transition length. A stage ramps from the light's current values (read over BLE) to the
+  targets; a later wake-up resumes the ramp using elapsed time. The app requests a follow-up wake-up during an
+  unfinished ramp and checks reachability periodically otherwise. It queues a BLE connection only for lights
+  not known to be reachable and releases the connection after each run. Once it detects a light return after an
+  outage, it restarts the active transition. A quick power cycle between checks can go unnoticed.
+  iOS does not guarantee the timing or delivery of background wake-ups: a ramp may pause or jump ahead.
+  A Shortcuts personal automation (Time of Day, *Run Immediately*) with **Použít plány světel** can request a
+  run independently of the app's background schedule.
+
 On/Off, brightness, relative white temperature and RGB use the classic Telink and Connect.Z
 packet formats. The single brightness slider uses the selected **Bílé** or **Barevné**
 tab. On iOS, Connect.Z white temperature maps 0–100% to 153–370 mired (approximately
 6500–2700 K) in both commands and readback, rather than using the unsupported 454-mired
 endpoint that made the warmest setting read back as 72%.
-Selecting a tab alone sends nothing. Telink uses the corresponding brightness
-command as before. For Connect.Z, changing white brightness sends brightness first alongside
-the other group members, then sends the selected white temperature when a white-mode switch
-is needed; if the temperature is unknown, the midpoint (50%) is used. The first white
-adjustment and selecting the white tab reassert white mode; subsequent brightness gestures
-avoid repeating the temperature command while the session's last commanded mode is white.
+Selecting a tab alone sends nothing. Changing white brightness sends brightness first alongside
+the other group members. When switching from colour, Telink and Connect.Z also receive the
+selected white temperature; if it is unknown, the midpoint (50%) is used. Telink also receives
+temperature on the first white adjustment when its mode is unknown, but not when it is already
+known to be white. For Connect.Z, the first white adjustment and selecting the white tab
+reassert white mode; subsequent brightness gestures avoid repeating the temperature command
+while the session's last commanded mode is white.
 Connect.Z readback is best-effort, so changes from another controller may not be detected;
 tap **Bílé** before adjusting brightness to reassert white if state is unavailable. For groups, the selected brightness
 mode applies to all members. The slider supports white brightness from 1–100% and colour

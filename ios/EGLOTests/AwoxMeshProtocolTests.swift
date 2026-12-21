@@ -550,7 +550,7 @@ final class AwoxMeshProtocolTests: XCTestCase {
             XCTAssertEqual(outcomes.filter { $0.error == nil }.count, 2)
             XCTAssertNotNil(outcomes.first(where: { $0.lightName == "Offline" })?.error)
         }
-        XCTAssertEqual(first.events, ["white:65", "temperature:30", "setting"])
+        XCTAssertEqual(first.events, ["white:65", "temperature:42", "temperature:30", "setting"])
         XCTAssertEqual(second.events, ["white:65", "temperature:42", "temperature:30", "setting"])
         XCTAssertTrue(offline.events.isEmpty)
 
@@ -569,7 +569,7 @@ final class AwoxMeshProtocolTests: XCTestCase {
     }
 
     @MainActor
-    func testWhiteBrightnessSwitchesConnectZToWhiteButLeavesTelinkUnchanged() async throws {
+    func testWhiteBrightnessRestoresTemperatureWhenSwitchingToWhite() async throws {
         let zigbee = FakeLightCommandSession()
         try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
                                           using: zigbee, pairing: testPairing(service: .zigbee))
@@ -590,9 +590,26 @@ final class AwoxMeshProtocolTests: XCTestCase {
         XCTAssertEqual(Array(zigbee.events.suffix(3)), ["setting", "white:75", "temperature:42"])
 
         let telink = FakeLightCommandSession()
+        try await LightCommandRunner.send(.setting(.rgb(255, 0, 0)),
+                                          using: telink, pairing: testPairing())
         try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
                                           using: telink, pairing: testPairing())
-        XCTAssertEqual(telink.events, ["connect", "white:65"])
+        XCTAssertEqual(telink.events, ["connect", "setting", "white:65", "temperature:42"])
+        try await LightCommandRunner.send(.whiteBrightness(70, temperature: 42, ensureWhite: false),
+                                          using: telink, pairing: testPairing())
+        try await LightCommandRunner.send(.whiteBrightness(75, temperature: 42, ensureWhite: true),
+                                          using: telink, pairing: testPairing())
+        XCTAssertEqual(Array(telink.events.suffix(2)), ["white:70", "white:75"])
+        try await LightCommandRunner.send(.setting(.rgb(255, 0, 0)),
+                                          using: telink, pairing: testPairing())
+        try await LightCommandRunner.send(.whiteBrightness(80, temperature: 42, ensureWhite: false),
+                                          using: telink, pairing: testPairing())
+        XCTAssertEqual(Array(telink.events.suffix(3)), ["setting", "white:80", "temperature:42"])
+
+        let unknownTelink = FakeLightCommandSession()
+        try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42),
+                                          using: unknownTelink, pairing: testPairing())
+        XCTAssertEqual(unknownTelink.events, ["connect", "white:65", "temperature:42"])
     }
 
     @MainActor
@@ -622,7 +639,6 @@ final class AwoxMeshProtocolTests: XCTestCase {
             ], allowReconnect: false)
         }
         await fulfillment(of: [brightnessSent, temperatureStarted], timeout: 1)
-        XCTAssertEqual(telink.events, ["white:65"])
         XCTAssertEqual(zigbee.events, ["white:65", "temperature:42"])
         guard let releaseTemperature else {
             task.cancel()
@@ -631,6 +647,7 @@ final class AwoxMeshProtocolTests: XCTestCase {
         releaseTemperature.resume()
         let outcomes = await task.value
         XCTAssertTrue(outcomes.allSatisfy { $0.error == nil })
+        XCTAssertEqual(telink.events, ["white:65", "temperature:42"])
     }
 
     @MainActor
@@ -672,6 +689,29 @@ final class AwoxMeshProtocolTests: XCTestCase {
             XCTFail("A command interrupted by the background must not continue")
         } catch {
             XCTAssertEqual(session.events, ["connect", "white:65"])
+        }
+    }
+
+    @MainActor
+    func testTelinkWhiteTransitionStopsOnTemperatureFailure() async {
+        let session = FakeLightCommandSession()
+        session.commandedColorMode = .color
+        session.failTemperature = true
+        do {
+            try await LightCommandRunner.send(.whiteBrightness(65, temperature: 42, ensureWhite: false),
+                                              using: session, pairing: testPairing())
+            XCTFail("Temperature failure must be propagated")
+        } catch {
+            XCTAssertEqual(session.events, ["connect", "white:65", "temperature:42"])
+            XCTAssertEqual(session.commandedColorMode, .color)
+        }
+        session.failTemperature = false
+        do {
+            try await LightCommandRunner.send(.whiteBrightness(70, temperature: 42, ensureWhite: false),
+                                              using: session, pairing: testPairing())
+            XCTAssertEqual(Array(session.events.suffix(2)), ["white:70", "temperature:42"])
+        } catch {
+            XCTFail("The white transition must be retried: \(error)")
         }
     }
 
@@ -810,7 +850,7 @@ final class AwoxMeshProtocolTests: XCTestCase {
             idle.fulfill()
         }, action: action)
         await fulfillment(of: [idle], timeout: 2)
-        XCTAssertEqual(session.events, ["white:80", "off"])
+        XCTAssertEqual(session.events, ["white:80", "temperature:50", "off"])
         XCTAssertEqual(session.statusRefreshesScheduled, 1)
         XCTAssertFalse(session.statusPolicy.acceptsReports(at: 0.999))
         XCTAssertTrue(session.statusPolicy.acceptsReports(at: 1))
@@ -970,6 +1010,101 @@ final class AwoxMeshProtocolTests: XCTestCase {
         )
     }
 
+    func testAutomationPlanValidationAndActiveStage() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        func date(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 1, day: day, hour: hour, minute: minute))!
+        }
+        let evening = AutomationStage(id: UUID(), minuteOfDay: 20 * 60, brightness: 70, temperature: 100, transitionMinutes: 5)
+        let night = AutomationStage(id: UUID(), minuteOfDay: 22 * 60, brightness: 40, temperature: 100, transitionMinutes: 5)
+        let plan = AutomationPlan(id: UUID(), name: "Večer", isEnabled: true, targetIDs: ["light:A"], stages: [night, evening])
+        try plan.validate()
+
+        XCTAssertEqual(AutomationEngine.activeStage(of: plan, at: date(10, 21), calendar: calendar)?.stage, evening)
+        XCTAssertEqual(AutomationEngine.activeStage(of: plan, at: date(10, 23), calendar: calendar)?.stage, night)
+        let early = try XCTUnwrap(AutomationEngine.activeStage(of: plan, at: date(10, 1), calendar: calendar))
+        XCTAssertEqual(early.stage, night)
+        XCTAssertEqual(early.start, date(9, 22))
+
+        var invalid = plan
+        invalid.stages[0].brightness = 0
+        XCTAssertThrowsError(try invalid.validate())
+        invalid = plan
+        invalid.stages[0].minuteOfDay = invalid.stages[1].minuteOfDay
+        XCTAssertThrowsError(try invalid.validate())
+    }
+
+    func testEditedAutomationStageInvalidatesCompletedRamp() {
+        let stage = AutomationStage(id: UUID(), minuteOfDay: 20 * 60, brightness: 70, temperature: 100,
+                                    transitionMinutes: 5)
+        let start = Date(timeIntervalSince1970: 1_000)
+        let original = ActiveStage(stage: stage, start: start)
+        var changed = stage
+        changed.brightness = 60
+        XCTAssertNotEqual(original.key, ActiveStage(stage: changed, start: start).key)
+        changed = stage
+        changed.temperature = 80
+        XCTAssertNotEqual(original.key, ActiveStage(stage: changed, start: start).key)
+        changed = stage
+        changed.transitionMinutes = 10
+        XCTAssertNotEqual(original.key, ActiveStage(stage: changed, start: start).key)
+    }
+
+    func testBackgroundRefreshContinuesRampWithoutSkippingNextStage() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let nextStage = now.addingTimeInterval(2 * 60 * 60)
+        XCTAssertEqual(AutomationEngine.nextRefresh(at: now, nextStage: nextStage, hasUnfinishedRamp: true),
+                       now.addingTimeInterval(60))
+        let imminentStage = now.addingTimeInterval(20)
+        XCTAssertEqual(AutomationEngine.nextRefresh(at: now, nextStage: imminentStage, hasUnfinishedRamp: true),
+                       imminentStage)
+        XCTAssertEqual(AutomationEngine.nextRefresh(at: now, nextStage: nextStage, hasUnfinishedRamp: false),
+                       now.addingTimeInterval(15 * 60))
+    }
+
+    @MainActor
+    func testActivationPowersOnBeforeApplyingSceneAndStopsIfPowerFails() async throws {
+        let session = FakeLightCommandSession()
+        let scene = LightScene(id: UUID(), name: "Večer", brightness: 70, colorSettings: .white(temperature: 80))
+        try await LightCommandRunner.send(.activateScene(scene), using: session, pairing: testPairing())
+        XCTAssertEqual(session.events, ["connect", "on", "white:70", "temperature:80"])
+
+        session.failPower = true
+        session.events = []
+        do {
+            try await LightCommandRunner.send(.activateScene(scene), using: session, pairing: testPairing())
+            XCTFail("Power failure must stop scene activation")
+        } catch {
+            XCTAssertEqual(session.events, ["on"])
+        }
+    }
+
+    func testAutomationRampInterpolatesByWallClock() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        XCTAssertEqual(AutomationEngine.progress(startedAt: start, minutes: 5, now: start.addingTimeInterval(150)), 0.5)
+        XCTAssertEqual(AutomationEngine.progress(startedAt: start, minutes: 5, now: start.addingTimeInterval(900)), 1)
+        XCTAssertEqual(AutomationEngine.progress(startedAt: start, minutes: 0, now: start), 1)
+        XCTAssertEqual(AutomationEngine.interpolate(from: 100, to: 70, progress: 0.5), 85)
+        XCTAssertEqual(AutomationEngine.interpolate(from: 20, to: 100, progress: 1), 100)
+    }
+
+    func testLibraryResolvesAutomationTargetsAndMigratesOldData() throws {
+        let first = ImportedLight(name: "A", mac: "11:22:33:44:55:66", meshID: 1, type: "a.tlmesh.b")
+        let second = ImportedLight(name: "B", mac: "11:22:33:44:55:77", meshID: 2, type: "a.zigbee.b")
+        let group = LightGroup(id: UUID(), name: "G", lightIDs: [second.id, first.id])
+        var library = LightLibrary()
+        library.lights = [first, second]
+        library.groups = [group]
+        XCTAssertEqual(library.lightIDs(forTargets: [AutomationTarget.light(first.id), AutomationTarget.group(group.id),
+                                                      "light:missing"]), [first.id, second.id])
+
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(library)) as? [String: Any])
+        json.removeValue(forKey: "automations")
+        let restored = try JSONDecoder().decode(LightLibrary.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertTrue(restored.automations.isEmpty)
+    }
+
     func testCredentialAndTargetValidation() throws {
         XCTAssertThrowsError(try AwoxMeshProtocol.credentialBytes("", label: "Mesh heslo"))
         XCTAssertThrowsError(try AwoxMeshProtocol.credentialBytes(String(repeating: "é", count: 9), label: "Mesh heslo"))
@@ -984,6 +1119,7 @@ final class AwoxMeshProtocolTests: XCTestCase {
         var commandedColorMode: LightColorMode?
         var commandGeneration = 0
         var failConnection = false
+        var failPower = false
         var failSetting = false
         var failTemperature = false
         var onSetting: (@MainActor (AwoxLightSetting) async -> Void)?
@@ -1009,7 +1145,10 @@ final class AwoxMeshProtocolTests: XCTestCase {
             isAuthenticated = true
         }
 
-        func setPower(_ isOn: Bool) async throws { events.append(isOn ? "on" : "off") }
+        func setPower(_ isOn: Bool) async throws {
+            events.append(isOn ? "on" : "off")
+            if failPower { throw Failure.connection }
+        }
         func setLight(_ setting: AwoxLightSetting) async throws {
             switch setting {
             case .whiteTemperature(let value): events.append("temperature:\(value)")

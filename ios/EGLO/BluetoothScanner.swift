@@ -22,6 +22,7 @@ enum LightCommand {
     case setting(AwoxLightSetting)
     case whiteBrightness(Int, temperature: Int, ensureWhite: Bool = true)
     case scene(LightScene)
+    case activateScene(LightScene)
 
     var isBrightness: Bool {
         switch self {
@@ -169,14 +170,20 @@ enum LightCommandRunner {
                 throw LibraryError.invalidResponse("Neplatný jas nebo teplota bílé.")
             }
             try await session.setLight(.whiteBrightness(value))
-            if pairing.credential.service == .zigbee && (ensureWhite || session.commandedColorMode != .white) {
+            let needsTemperature = pairing.credential.service == .zigbee
+                ? (ensureWhite || session.commandedColorMode != .white)
+                : (session.commandedColorMode == .color || (session.commandedColorMode == nil && ensureWhite))
+            if needsTemperature {
                 guard session.commandGeneration == generation, session.isAuthenticated else {
                     throw BluetoothError.appInBackground
                 }
                 try await session.setLight(.whiteTemperature(temperature))
             }
-        case .scene(let scene):
+        case .scene(let scene), .activateScene(let scene):
             try scene.validate()
+            if case .activateScene = command {
+                try await session.setPower(true)
+            }
             for setting in scene.settings {
                 guard session.commandGeneration == generation, session.isAuthenticated else {
                     throw BluetoothError.appInBackground
@@ -211,6 +218,11 @@ enum LightCommandRunner {
     }
 }
 
+struct LightDelivery {
+    let deliveredToAll: Bool
+    let message: String
+}
+
 @MainActor
 final class LightSessionManager: ObservableObject {
     @Published private(set) var scanners: [String: BluetoothScanner] = [:]
@@ -222,6 +234,9 @@ final class LightSessionManager: ObservableObject {
     private var readingSubscriptions: [String: AnyCancellable] = [:]
     private var logSubscriptions: [String: AnyCancellable] = [:]
     private var isInBackground = false
+
+    static let shared = LightSessionManager()
+    var onLightLost: ((String) -> Void)?
 
     func setInBackground(_ background: Bool) {
         guard isInBackground != background else { return }
@@ -262,6 +277,7 @@ final class LightSessionManager: ObservableObject {
                 scanner.setInBackground(isInBackground)
                 scanners[light.id] = scanner
                 addedSession = true
+                scanner.onPeripheralLost = { [weak self] in self?.onLightLost?(light.id) }
                 scannerSubscriptions[light.id] = scanner.$status
                     .receive(on: DispatchQueue.main)
                     .sink { [weak self] value in
@@ -306,8 +322,15 @@ final class LightSessionManager: ObservableObject {
         _ command: LightCommand, to lightIDs: [String], library: LightLibrary,
         allowReconnect: Bool = true
     ) async -> String {
+        await deliver(command, to: lightIDs, library: library, allowReconnect: allowReconnect).message
+    }
+
+    func deliver(
+        _ command: LightCommand, to lightIDs: [String], library: LightLibrary,
+        allowReconnect: Bool = true
+    ) async -> LightDelivery {
         guard !isInBackground else {
-            return "Příkaz nelze odeslat, když je aplikace na pozadí."
+            return LightDelivery(deliveredToAll: false, message: "Příkaz nelze odeslat, když je aplikace na pozadí.")
         }
         let uniqueIDs = Array(Set(lightIDs))
         let entries: [(String, PairedLight, BluetoothScanner)] = uniqueIDs.compactMap { lightID in
@@ -321,7 +344,7 @@ final class LightSessionManager: ObservableObject {
         let missingCount = max(0, uniqueIDs.count - entries.count)
         guard !entries.isEmpty else {
             status = "Ve skupině není žádné spárované světlo."
-            return status
+            return LightDelivery(deliveredToAll: false, message: status)
         }
 
         let results = await LightCommandRunner.sendToAll(command, targets: entries.map {
@@ -341,7 +364,7 @@ final class LightSessionManager: ObservableObject {
             status = "Příkaz se nepodařilo odeslat." +
                 (failures.isEmpty ? "" : " \(failures.joined(separator: "; ")).")
         }
-        return status
+        return LightDelivery(deliveredToAll: unavailable == 0, message: status)
     }
 }
 
@@ -357,6 +380,8 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     @Published private(set) var lightReading: LightReading?
     @Published private(set) var statusLog: [String] = []
     private(set) var commandedColorMode: LightColorMode?
+    private(set) var lastBLEConnectionAt: Date?
+    var onPeripheralLost: (() -> Void)?
 
     private let awoxService = CBUUID(string: "00010203-0405-0607-0809-0a0b0c0d1910")
     private let authUUID = CBUUID(string: "00010203-0405-0607-0809-0a0b0c0d1914")
@@ -1086,6 +1111,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard peripheral.identifier == selectedPeripheral?.identifier else { return }
+        lastBLEConnectionAt = Date()
         complete(&connectionContinuation, with: .success(()))
         status = "BLE spojení navázáno; hledám AwoX GATT službu…"
     }
@@ -1109,6 +1135,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         failPending(error ?? BluetoothError.disconnected)
         tearDown()
         status = error.map { "BLE odpojeno: \($0.localizedDescription)" } ?? "BLE spojení bylo odpojeno."
+                onPeripheralLost?()
         scheduleReconnect()
     }
 
