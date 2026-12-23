@@ -76,6 +76,10 @@ struct WidgetSnapshot: Codable {
         }
     }
 
+    static var isSharedStorageAvailable: Bool {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) != nil
+    }
+
     static func load() -> WidgetSnapshot {
         guard let data = UserDefaults(suiteName: groupID)?.data(forKey: key),
               let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else {
@@ -128,21 +132,24 @@ struct SceneQuery: EntityStringQuery {
 
 @MainActor
 enum SceneRunner {
-    static func run(targetID: String, sceneID: String) async -> (ok: Bool, message: String) {
+    static func run(targetID: String, sceneID: String) async -> (ok: Bool, anyDelivered: Bool, message: String) {
         let store = LibraryStore.shared
-        if let error = store.error { return (false, error) }
+        store.reloadIfFailed()
+        if let error = store.error { return (false, false, error) }
         let library = store.library
         guard let scene = library.scenes.first(where: { $0.id.uuidString == sceneID }) else {
-            return (false, "Scéna už neexistuje.")
+            return (false, false, "Scéna už neexistuje.")
         }
         let lightIDs = library.lightIDs(forTargets: [targetID])
-        guard !lightIDs.isEmpty else { return (false, "Světlo nebo skupina už neexistuje.") }
+        guard !lightIDs.isEmpty else { return (false, false, "Světlo nebo skupina už neexistuje.") }
         let sessions = LightSessionManager.shared
-        sessions.synchronize(with: library)
-        if !AppActivity.isForeground { sessions.setInBackground(false) }
-        defer { if !AppActivity.isForeground { sessions.setInBackground(true) } }
-        let result = await sessions.deliver(.activateScene(scene), to: lightIDs, library: library)
-        return (result.deliveredToAll, result.message)
+        sessions.synchronize(with: library, only: Set(lightIDs))
+        // Lights ready within 0.5 s of the first one get the scene together; the others get 4 s more.
+        let result = await sessions.runWithoutForeground {
+            await sessions.deliver(.activateScene(scene), to: lightIDs, library: library,
+                                   synchronizedStart: (gather: 0.5, stragglers: 4))
+        }
+        return (result.deliveredToAll, result.deliveredToAny, result.message)
     }
 }
 
@@ -201,27 +208,5 @@ struct WidgetRunSceneIntent: LiveActivityIntent {
         try WidgetSceneFeedback(targetID: targetID, sceneID: sceneID, message: result.message,
                                 expiresAt: Date().addingTimeInterval(60)).save()
         return .result()
-    }
-}
-
-struct RunSceneIntent: AppIntent {
-    static var title: LocalizedStringResource = "Spustit scénu"
-    static var description = IntentDescription("Zapne vybrané světlo nebo skupinu a nastaví vybranou scénu.")
-
-    @Parameter(title: "Scéna")
-    var scene: SceneEntity
-
-    @Parameter(title: "Světlo nebo skupina")
-    var target: TargetEntity
-
-    static var parameterSummary: some ParameterSummary {
-        Summary("Spustit \(\.$scene) na \(\.$target)")
-    }
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let result = await SceneRunner.run(targetID: target.id, sceneID: scene.id)
-        guard result.ok else { throw SceneRunError(message: result.message) }
-        return .result(dialog: "\(result.message)")
     }
 }

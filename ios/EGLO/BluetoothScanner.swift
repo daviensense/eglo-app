@@ -140,13 +140,20 @@ protocol LightCommandSession: AnyObject {
     func setLight(_ setting: AwoxLightSetting) async throws
     func beginCommandBatch(_ id: UUID)
     func endCommandBatch(_ id: UUID)
+    /// Stops waiting for a light that is still connecting; sessions that are already connected are unaffected.
+    func abandonPendingConnection()
+}
+
+extension LightCommandSession {
+    func abandonPendingConnection() {}
 }
 
 @MainActor
 enum LightCommandRunner {
     static func send(
         _ command: LightCommand, using session: LightCommandSession, pairing: PairedLight?,
-        allowReconnect: Bool = true, expectedGeneration: Int? = nil
+        allowReconnect: Bool = true, expectedGeneration: Int? = nil,
+        gate: (@MainActor () async -> Void)? = nil
     ) async throws {
         let generation = expectedGeneration ?? session.commandGeneration
         guard session.commandGeneration == generation else { throw BluetoothError.appInBackground }
@@ -160,6 +167,11 @@ enum LightCommandRunner {
         }
         guard session.commandGeneration == generation else { throw BluetoothError.appInBackground }
         guard session.isAuthenticated else { throw BluetoothError.notAuthenticated }
+        if let gate {
+            await gate()
+            guard session.commandGeneration == generation else { throw BluetoothError.appInBackground }
+            guard session.isAuthenticated else { throw BluetoothError.notAuthenticated }
+        }
         session.beginCommandBatch(batchID)
         switch command {
         case .power(let isOn): try await session.setPower(isOn)
@@ -193,26 +205,39 @@ enum LightCommandRunner {
         }
     }
 
+    /// With `synchronizedStart`, lights that become ready within `gather` seconds of the first one all receive
+    /// the command at the same moment instead of lighting up one after another. Lights still connecting then
+    /// get `stragglers` more seconds and are given up on afterwards.
     static func sendToAll(
         _ command: LightCommand,
         targets: [(name: String, pairing: PairedLight, session: LightCommandSession)],
-        allowReconnect: Bool = true
+        allowReconnect: Bool = true,
+        synchronizedStart: (gather: TimeInterval, stragglers: TimeInterval)? = nil
     ) async -> [LightCommandOutcome] {
-        await withTaskGroup(of: LightCommandOutcome.self) { tasks in
-            for target in targets {
+        let barrier = synchronizedStart.map { timing in
+            StartBarrier(count: targets.count, gather: timing.gather, stragglers: timing.stragglers) {
+                targets.forEach { $0.session.abandonPendingConnection() }
+            }
+        }
+        return await withTaskGroup(of: LightCommandOutcome.self) { tasks in
+            for (index, target) in targets.enumerated() {
                 let generation = target.session.commandGeneration
                 tasks.addTask { @MainActor in
+                    var gate: (@MainActor () async -> Void)?
+                    if let barrier { gate = { await barrier.arrive(index) } }
                     do {
                         try await send(command, using: target.session, pairing: target.pairing,
-                                       allowReconnect: allowReconnect, expectedGeneration: generation)
+                                       allowReconnect: allowReconnect, expectedGeneration: generation, gate: gate)
                         return LightCommandOutcome(lightName: target.name, error: nil)
                     } catch {
+                        barrier?.leave(index)
                         return LightCommandOutcome(lightName: target.name, error: error.localizedDescription)
                     }
                 }
             }
             var outcomes: [LightCommandOutcome] = []
             for await outcome in tasks { outcomes.append(outcome) }
+            barrier?.finish()
             return outcomes
         }
     }
@@ -220,7 +245,72 @@ enum LightCommandRunner {
 
 struct LightDelivery {
     let deliveredToAll: Bool
+    var deliveredToAny = false
     let message: String
+}
+
+/// Holds connected lights back until all are ready or the gather time since the first one has passed, then
+/// lets late lights through immediately and gives up on lights still connecting after the straggler time.
+@MainActor
+final class StartBarrier {
+    private let count: Int
+    private let gather: TimeInterval
+    private let stragglers: TimeInterval
+    private let onGiveUp: () -> Void
+    private var settled = Set<Int>()
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    private var timerStarted = false
+    private var timer: Task<Void, Never>?
+
+    init(count: Int, gather: TimeInterval, stragglers: TimeInterval, onGiveUp: @escaping () -> Void) {
+        self.count = count
+        self.gather = gather
+        self.stragglers = stragglers
+        self.onGiveUp = onGiveUp
+    }
+
+    func arrive(_ id: Int) async {
+        guard !released else { return }
+        settle(id)
+        guard !released else { return }
+        if !timerStarted {
+            timerStarted = true
+            timer = Task { @MainActor [weak self] in
+                guard let self else { return }
+                try? await Task.sleep(nanoseconds: UInt64(self.gather * 1_000_000_000))
+                guard !Task.isCancelled, !self.released else { return }
+                self.release()
+                try? await Task.sleep(nanoseconds: UInt64(self.stragglers * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self.onGiveUp()
+            }
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    /// Stops the timers; called when the run is over so a late give-up cannot affect a later run.
+    func finish() {
+        timer?.cancel()
+        release()
+    }
+
+    func leave(_ id: Int) {
+        guard !released else { return }
+        settle(id)
+    }
+
+    private func settle(_ id: Int) {
+        settled.insert(id)
+        if settled.count >= count { release() }
+    }
+
+    private func release() {
+        released = true
+        let pending = waiters
+        waiters = []
+        pending.forEach { $0.resume() }
+    }
 }
 
 @MainActor
@@ -234,11 +324,28 @@ final class LightSessionManager: ObservableObject {
     private var readingSubscriptions: [String: AnyCancellable] = [:]
     private var logSubscriptions: [String: AnyCancellable] = [:]
     private var isInBackground = false
+    private var activeWork = 0
 
     static let shared = LightSessionManager()
     var onLightLost: ((String) -> Void)?
 
+    /// Runs a command or automation pass without the app being in the foreground. Moves to the background
+    /// requested meanwhile (for example by a scene change in a freshly launched process) wait until it ends.
+    func runWithoutForeground<T>(_ body: () async -> T) async -> T {
+        activeWork += 1
+        applyBackground(false)
+        let result = await body()
+        activeWork -= 1
+        if activeWork == 0, !AppActivity.isForeground { applyBackground(true) }
+        return result
+    }
+
     func setInBackground(_ background: Bool) {
+        if background && activeWork > 0 { return }
+        applyBackground(background)
+    }
+
+    private func applyBackground(_ background: Bool) {
         guard isInBackground != background else { return }
         isInBackground = background
         for scanner in scanners.values {
@@ -249,7 +356,9 @@ final class LightSessionManager: ObservableObject {
         }
     }
 
-    func synchronize(with library: LightLibrary) {
+    /// With `only`, lights outside the set that have no session yet are left alone, so a Siri or automation
+    /// run does not start connecting to every paired light and compete for the Bluetooth radio.
+    func synchronize(with library: LightLibrary, only: Set<String>? = nil) {
         let validIDs = Set(library.lights.map(\.id))
         var addedSession = false
         let removedIDs = scanners.keys.filter { !validIDs.contains($0) || library.peripheralIDs[$0] == nil }
@@ -265,6 +374,7 @@ final class LightSessionManager: ObservableObject {
         }
 
         for light in library.lights {
+            if let only, !only.contains(light.id), scanners[light.id] == nil { continue }
             guard let peripheralID = library.peripheralIDs[light.id],
                   let credentialID = library.credentialIDs[light.id],
                   let credential = library.credentials.first(where: { $0.id == credentialID }) else { continue }
@@ -327,7 +437,7 @@ final class LightSessionManager: ObservableObject {
 
     func deliver(
         _ command: LightCommand, to lightIDs: [String], library: LightLibrary,
-        allowReconnect: Bool = true
+        allowReconnect: Bool = true, synchronizedStart: (gather: TimeInterval, stragglers: TimeInterval)? = nil
     ) async -> LightDelivery {
         guard !isInBackground else {
             return LightDelivery(deliveredToAll: false, message: "Příkaz nelze odeslat, když je aplikace na pozadí.")
@@ -349,7 +459,7 @@ final class LightSessionManager: ObservableObject {
 
         let results = await LightCommandRunner.sendToAll(command, targets: entries.map {
             (name: $0.0, pairing: $0.1, session: $0.2)
-        }, allowReconnect: allowReconnect)
+        }, allowReconnect: allowReconnect, synchronizedStart: synchronizedStart)
         let succeeded = results.filter { $0.error == nil }.count
         let failures = results.compactMap { outcome in
             outcome.error.map { "\(outcome.lightName): \($0)" }
@@ -364,7 +474,7 @@ final class LightSessionManager: ObservableObject {
             status = "Příkaz se nepodařilo odeslat." +
                 (failures.isEmpty ? "" : " \(failures.joined(separator: "; ")).")
         }
-        return LightDelivery(deliveredToAll: unavailable == 0, message: status)
+        return LightDelivery(deliveredToAll: unavailable == 0, deliveredToAny: succeeded > 0, message: status)
     }
 }
 
@@ -419,6 +529,8 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
     private var statusPolicy = LightStatusPolicy()
     private var connectionGeneration = 0
     private var timeoutWorkItem: DispatchWorkItem?
+    private var urgentConnect = false
+    private var abandonConnectionWait = false
 
     var iconName: String {
         canScan ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash"
@@ -506,21 +618,26 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             throw BluetoothError.operationInProgress
         }
         remember(pairing)
-        for _ in 0..<300 {
+        // A command is waiting, so a hung connection attempt is abandoned and retried sooner.
+        urgentConnect = true
+        abandonConnectionWait = false
+        defer { urgentConnect = false }
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
             try checkForeground()
             if isAuthenticated && !isBusy { return }
-            if !isBusy { break }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        if isAuthenticated && !isBusy { return }
-        if !isScanning { startAutoReconnect() }
-        for _ in 0..<300 {
-            try checkForeground()
-            if isAuthenticated && !isBusy { return }
-            if !isScanning && !isBusy { startAutoReconnect() }
+            if abandonConnectionWait && !isAuthenticated {
+                abandonConnectionWait = false
+                throw BluetoothError.rememberedDeviceUnavailable
+            }
+            if !isAuthenticated && !isScanning && !isBusy { startAutoReconnect() }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         throw BluetoothError.rememberedDeviceUnavailable
+    }
+
+    func abandonPendingConnection() {
+        if !isAuthenticated { abandonConnectionWait = true }
     }
 
     func stopScanning() {
@@ -576,7 +693,8 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         } else if !isScanning {
             isScanning = true
             status = "Hledám spárované světlo \(pairing.light.title)…"
-            central.scanForPeripherals(withServices: nil, options: [
+            // iOS delivers no results for an unfiltered scan outside the foreground.
+            central.scanForPeripherals(withServices: AppActivity.isForeground ? nil : [awoxService], options: [
                 CBCentralManagerScanOptionAllowDuplicatesKey: false
             ])
         }
@@ -632,7 +750,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         do {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 connectionContinuation = continuation
-                armTimeout()
+                armTimeout(seconds: urgentConnect ? 5 : 12)
                 central.connect(device.peripheral, options: nil)
             }
             try checkConnection()
@@ -664,7 +782,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             _ = try await write(loginPacket, to: characteristics.0)
 
             var reply: [UInt8]?
-            for _ in 0..<60 {
+            for _ in 0..<150 {
                 try checkConnection()
                 let value = try await read(from: characteristics.0)
                 try checkConnection()
@@ -672,7 +790,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
                     reply = value
                     break
                 }
-                try await Task.sleep(nanoseconds: 250_000_000)
+                try await Task.sleep(nanoseconds: 100_000_000)
             }
             guard let reply else {
                 throw BluetoothError.loginTimedOut
@@ -1280,7 +1398,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
         }
     }
 
-    private func armTimeout() {
+    private func armTimeout(seconds: TimeInterval = 12) {
         timeoutWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -1289,7 +1407,7 @@ final class BluetoothScanner: NSObject, ObservableObject, LightCommandSession,
             self.status = "Bluetooth operace překročila časový limit."
         }
         timeoutWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
 
     private func complete<T>(

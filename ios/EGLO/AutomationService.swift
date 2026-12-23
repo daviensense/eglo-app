@@ -78,13 +78,15 @@ final class AutomationWatcher: NSObject, @preconcurrency CBCentralManagerDelegat
 final class AutomationService {
     static let shared = AutomationService()
     static let taskIdentifier = "cz.eglo.lights.automation"
+    static let processingIdentifier = "cz.eglo.lights.automation.processing"
 
     private struct Job {
         let stateKey: String
         let lightID: String
         let state: RampState
         let brightness: Int
-        let temperature: Int
+        let colorSettings: LightScene.ColorSettings
+        let signature: [Int]
     }
 
     private let store = LibraryStore.shared
@@ -115,17 +117,19 @@ final class AutomationService {
     func start(launchedByBluetooth: Bool) {
         watcher.onAppeared = { [weak self] peripheralID in self?.lightAppeared(peripheralID) }
         sessions.onLightLost = { [weak self] lightID in self?.lightLost(lightID) }
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.taskIdentifier, using: nil) { task in
-            Task { @MainActor in
-                let work = Task { await AutomationService.shared.runPass() }
-                task.expirationHandler = {
-                    Task { @MainActor in
-                        AutomationService.shared.expired = true
-                        work.cancel()
+        for identifier in [Self.taskIdentifier, Self.processingIdentifier] {
+            BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+                Task { @MainActor in
+                    let work = Task { await AutomationService.shared.runPass() }
+                    task.expirationHandler = {
+                        Task { @MainActor in
+                            AutomationService.shared.expired = true
+                            work.cancel()
+                        }
                     }
+                    await work.value
+                    task.setTaskCompleted(success: !work.isCancelled)
                 }
-                await work.value
-                task.setTaskCompleted(success: !work.isCancelled)
             }
         }
         if launchedByBluetooth { armWatcher() }
@@ -155,6 +159,7 @@ final class AutomationService {
 
     /// Applies the plans once; in the background it keeps the app alive only for the time iOS grants.
     func runPass() async {
+        store.reloadIfFailed()
         let library = store.library
         let ids = plannedLights(in: library)
         guard !ids.isEmpty else { return }
@@ -171,16 +176,16 @@ final class AutomationService {
         }
         let startedAt = Date()
         let deadline = startedAt.addingTimeInterval(25)
-        sessions.synchronize(with: library)
-        sessions.setInBackground(false)
-        while !expired, !AppActivity.isForeground, !Task.isCancelled, Date() < deadline {
-            if !(await step()) { break }
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-        }
-        if !AppActivity.isForeground {
-            let completedProbe = !expired && !Task.isCancelled && Date() >= deadline
-            updateReachability(for: ids, completedProbeStartedAt: completedProbe ? startedAt : nil)
-            sessions.setInBackground(true)
+        sessions.synchronize(with: library, only: Set(ids.keys))
+        await sessions.runWithoutForeground {
+            while !expired, !AppActivity.isForeground, !Task.isCancelled, Date() < deadline {
+                if !(await step()) { break }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+            if !AppActivity.isForeground {
+                let completedProbe = !expired && !Task.isCancelled && Date() >= deadline
+                updateReachability(for: ids, completedProbeStartedAt: completedProbe ? startedAt : nil)
+            }
         }
         if taskID != .invalid { UIApplication.shared.endBackgroundTask(taskID) }
         passRunning = false
@@ -245,6 +250,7 @@ final class AutomationService {
     }
 
     private func armWatcher() {
+        guard !passRunning else { return }
         let ids = Set(plannedLights(in: store.library).values).subtracting(reachableIDs)
         if ids.isEmpty { watcher.stop() } else { watcher.watch(ids) }
     }
@@ -255,6 +261,7 @@ final class AutomationService {
         let ids = plannedLights(in: library)
         guard !ids.isEmpty else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskIdentifier)
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.processingIdentifier)
             return
         }
         let now = Date()
@@ -271,6 +278,13 @@ final class AutomationService {
                                                                  hasUnfinishedRamp: hasUnfinishedRamp)
         do { try BGTaskScheduler.shared.submit(request) }
         catch { logger.error("Nelze naplánovat další běh: \(error.localizedDescription)") }
+        // A processing task gives iOS another opportunity to wake the app, typically while the phone charges.
+        let processing = BGProcessingTaskRequest(identifier: Self.processingIdentifier)
+        processing.earliestBeginDate = request.earliestBeginDate
+        processing.requiresNetworkConnectivity = false
+        processing.requiresExternalPower = false
+        do { try BGTaskScheduler.shared.submit(processing) }
+        catch { logger.error("Nelze naplánovat zpracování na pozadí: \(error.localizedDescription)") }
     }
 
     private func persist() {
@@ -315,31 +329,58 @@ final class AutomationService {
                         continue
                     }
                     waitingTicks[stateKey] = nil
+                    let rampStage = active.stage
+                    let mode: LightColorMode = rampStage.color == nil ? .white : .color
+                    var fromColor: StageColor?
+                    if let target = rampStage.color {
+                        fromColor = target
+                        if let reading, reading.colorMode == .color, let red = reading.red,
+                           let green = reading.green, let blue = reading.blue {
+                            fromColor = StageColor(red: Int(red), green: Int(green), blue: Int(blue))
+                        }
+                    }
                     state = RampState(stageKey: active.key, startedAt: now,
-                                      fromBrightness: reading?.whiteBrightness ?? active.stage.brightness,
-                                      fromTemperature: reading?.whiteTemperature ?? active.stage.temperature,
+                                      fromBrightness: reading?.brightness(for: mode) ?? rampStage.brightness,
+                                      fromTemperature: reading?.whiteTemperature ?? rampStage.temperature,
+                                      fromColor: fromColor,
                                       finished: false)
-                    if let reading, reading.colorMode == .white, reading.whiteBrightness != nil,
-                       reading.whiteTemperature != nil {
-                        lastSent[stateKey] = [state.fromBrightness, state.fromTemperature]
-                    } else {
-                        lastSent[stateKey] = nil
+                    lastSent[stateKey] = nil
+                    if let reading, reading.colorMode == mode, reading.brightness(for: mode) != nil {
+                        if mode == .white, reading.whiteTemperature != nil {
+                            lastSent[stateKey] = [state.fromBrightness, state.fromTemperature]
+                        } else if mode == .color, reading.red != nil, reading.green != nil, reading.blue != nil,
+                                  let color = fromColor {
+                            lastSent[stateKey] = [state.fromBrightness, color.red, color.green, color.blue]
+                        }
                     }
                 }
+                let stage = active.stage
                 let progress = AutomationEngine.progress(startedAt: state.startedAt,
-                                                         minutes: active.stage.transitionMinutes, now: now)
-                let brightness = min(100, max(1, AutomationEngine.interpolate(
-                    from: state.fromBrightness, to: active.stage.brightness, progress: progress)))
-                let temperature = min(100, max(0, AutomationEngine.interpolate(
-                    from: state.fromTemperature, to: active.stage.temperature, progress: progress)))
+                                                         minutes: stage.transitionMinutes, now: now)
+                let minimumBrightness = stage.color == nil ? 1 : AutomationStage.minimumColorBrightness
+                let brightness = min(100, max(minimumBrightness, AutomationEngine.interpolate(
+                    from: state.fromBrightness, to: stage.brightness, progress: progress)))
+                let colorSettings: LightScene.ColorSettings
+                let signature: [Int]
+                if let target = stage.color {
+                    let color = AutomationEngine.interpolate(from: state.fromColor ?? target, to: target,
+                                                             progress: progress)
+                    colorSettings = .color(red: UInt8(color.red), green: UInt8(color.green), blue: UInt8(color.blue))
+                    signature = [brightness, color.red, color.green, color.blue]
+                } else {
+                    let temperature = min(100, max(0, AutomationEngine.interpolate(
+                        from: state.fromTemperature, to: stage.temperature, progress: progress)))
+                    colorSettings = .white(temperature: temperature)
+                    signature = [brightness, temperature]
+                }
                 if progress >= 1 { state.finished = true }
-                if lastSent[stateKey] == [brightness, temperature] {
+                if lastSent[stateKey] == signature {
                     states[stateKey] = state
                     if !state.finished { pending = true }
                     continue
                 }
-                jobs.append(Job(stateKey: stateKey, lightID: lightID, state: state,
-                                brightness: brightness, temperature: temperature))
+                jobs.append(Job(stateKey: stateKey, lightID: lightID, state: state, brightness: brightness,
+                                colorSettings: colorSettings, signature: signature))
             }
         }
         guard !jobs.isEmpty else {
@@ -352,7 +393,7 @@ final class AutomationService {
             for job in jobs {
                 group.addTask { @MainActor [sessions] in
                     let scene = LightScene(id: UUID(), name: "Plán", brightness: job.brightness,
-                                           colorSettings: .white(temperature: job.temperature))
+                                           colorSettings: job.colorSettings)
                     let result = await sessions.deliver(.scene(scene), to: [job.lightID], library: library,
                                                         allowReconnect: false)
                     return (job.stateKey, result.deliveredToAll)
@@ -363,7 +404,7 @@ final class AutomationService {
         for job in jobs {
             var state = job.state
             if succeeded[job.stateKey] == true {
-                lastSent[job.stateKey] = [job.brightness, job.temperature]
+                lastSent[job.stateKey] = job.signature
             } else {
                 state.finished = false
             }

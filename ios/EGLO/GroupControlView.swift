@@ -73,33 +73,6 @@ struct GroupControlView: View {
                                 .padding(.horizontal, 16)
                         }
                     }
-                    EGLOCard {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text("STAV SVĚTEL")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            ForEach(groupLights) { light in
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(light.title).font(.subheadline.weight(.medium))
-                                        Text(stateDescription(for: light))
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                    }
-                                    Spacer()
-                                    Button {
-                                        Task { await sessions.refreshLightState(for: light.id) }
-                                    } label: {
-                                        Image(systemName: "arrow.clockwise")
-                                    }
-                                    .accessibilityLabel("Načíst stav: \(light.title)")
-                                    .disabled(sessions.scanner(for: light.id)?.isAuthenticated != true ||
-                                              sessions.scanner(for: light.id)?.isBusy == true)
-                                }
-                            }
-                        }
-                    }
                     if hasDifferentMemberSettings {
                         Text("Světla mají rozdílné hodnoty; společné ovladače je proto nepředvyplňují.")
                             .font(.caption2)
@@ -132,28 +105,6 @@ struct GroupControlView: View {
                 Button("OK", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
         }
-    }
-
-    private func stateDescription(for light: ImportedLight) -> String {
-        guard let reading = sessions.lightReadings[light.id] else {
-            return sessions.scanner(for: light.id)?.isAuthenticated == true
-                ? (sessions.lightStatuses[light.id] ?? "Stav neznámý")
-                : "Nepřipojeno nebo nespárováno"
-        }
-        var values = [reading.isOn ? "Zapnuto" : "Vypnuto"]
-        if let mode = reading.colorMode {
-            values.append(mode == .white ? "Bílé" : "Barevné")
-            if let brightness = reading.brightness(for: mode) {
-                values.append("Jas \(brightness) %")
-            }
-            if let temperature = reading.whiteTemperature {
-                values.append("Teplota \(temperature) %")
-            }
-            if mode == .color, let red = reading.red, let green = reading.green, let blue = reading.blue {
-                values.append("RGB \(red), \(green), \(blue)")
-            }
-        }
-        return values.joined(separator: " · ")
     }
 
     private func send(_ command: LightCommand) {

@@ -250,17 +250,6 @@ private struct LightControlView: View {
                         }
                     }
                 }
-                HStack {
-                    Text(lightStateDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Načíst stav") {
-                        Task { await sessions.refreshLightState(for: light.id) }
-                    }
-                    .disabled(sessions.scanner(for: light.id)?.isAuthenticated != true ||
-                              sessions.scanner(for: light.id)?.isBusy == true)
-                }
                 LightSettingsControls(store: store, reading: sessions.lightReadings[light.id],
                                       send: send, onError: { error = $0.localizedDescription })
                 DisclosureGroup("Diagnostika stavu") {
@@ -303,14 +292,6 @@ private struct LightControlView: View {
         } message: {
             Text(error ?? "")
         }
-    }
-
-    private var lightStateDescription: String {
-        guard let isOn = sessions.powerState(for: light.id) else {
-            return sessions.scanner(for: light.id)?.isAuthenticated == true
-                ? (sessions.lightStatuses[light.id] ?? "Stav neznámý") : "Nepřipojeno"
-        }
-        return isOn ? "Stav: zapnuto" : "Stav: vypnuto"
     }
 
     private func send(_ command: LightCommand) {

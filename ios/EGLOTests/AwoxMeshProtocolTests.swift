@@ -532,6 +532,51 @@ final class AwoxMeshProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testLightsReadyWithinGatherWindowStartTogetherAndStragglersAreGivenUpOn() async throws {
+        let fast = FakeLightCommandSession()
+        let near = FakeLightCommandSession()
+        near.connectDelay = 200_000_000
+        let late = FakeLightCommandSession()
+        late.connectDelay = 800_000_000
+        let off = FakeLightCommandSession()
+        off.hangConnection = true
+
+        let started = Date()
+        let outcomes = await LightCommandRunner.sendToAll(.power(true), targets: [
+            (name: "Fast", pairing: testPairing(), session: fast),
+            (name: "Near", pairing: testPairing(), session: near),
+            (name: "Late", pairing: testPairing(), session: late),
+            (name: "Off", pairing: testPairing(), session: off)
+        ], synchronizedStart: (gather: 0.5, stragglers: 1))
+
+        let fastAt = try XCTUnwrap(fast.powerAt)
+        let nearAt = try XCTUnwrap(near.powerAt)
+        let lateAt = try XCTUnwrap(late.powerAt)
+        XCTAssertGreaterThanOrEqual(fastAt.timeIntervalSince(started), 0.4)
+        XCTAssertLessThan(abs(fastAt.timeIntervalSince(nearAt)), 0.1)
+        XCTAssertGreaterThanOrEqual(lateAt.timeIntervalSince(fastAt), 0.2)
+        XCTAssertNil(off.powerAt)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+        XCTAssertNotNil(outcomes.first(where: { $0.lightName == "Off" })?.error)
+        XCTAssertNil(outcomes.first(where: { $0.lightName == "Late" })?.error)
+    }
+
+    @MainActor
+    func testStartIsNotDelayedWhenAllLightsAreReadyBeforeGatherWindowEnds() async {
+        let first = FakeLightCommandSession()
+        let second = FakeLightCommandSession()
+
+        let started = Date()
+        let outcomes = await LightCommandRunner.sendToAll(.power(true), targets: [
+            (name: "First", pairing: testPairing(), session: first),
+            (name: "Second", pairing: testPairing(), session: second)
+        ], synchronizedStart: (gather: 2, stragglers: 4))
+
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        XCTAssertTrue(outcomes.allSatisfy { $0.error == nil })
+    }
+
+    @MainActor
     func testGroupSettingsSkipOfflineLightsAndIncludeThemAfterReconnect() async {
         let first = FakeLightCommandSession()
         let second = FakeLightCommandSession()
@@ -961,6 +1006,23 @@ final class AwoxMeshProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testSynchronizeOnlyCreatesSessionsForRequestedLights() throws {
+        let pairing = testPairing()
+        let other = ImportedLight(name: "Other", mac: "11:22:33:44:55:99", meshID: 9, type: "a.tlmesh.b")
+        let manager = LightSessionManager()
+        manager.setInBackground(true)
+        let library = LightLibrary(
+            credentials: [pairing.credential], lights: [pairing.light, other],
+            peripheralIDs: [pairing.light.id: pairing.peripheralID, other.id: UUID()],
+            credentialIDs: [pairing.light.id: pairing.credential.id, other.id: pairing.credential.id]
+        )
+        manager.synchronize(with: library, only: [pairing.light.id])
+        XCTAssertNotNil(manager.scanner(for: pairing.light.id))
+        XCTAssertNil(manager.scanner(for: other.id))
+        manager.synchronize(with: LightLibrary())
+    }
+
+    @MainActor
     func testBackgroundCancelsPendingCommandsWithoutBlockingNewOnes() async throws {
         let queue = LightCommandQueue()
         let started = expectation(description: "first command started")
@@ -1089,6 +1151,34 @@ final class AwoxMeshProtocolTests: XCTestCase {
         XCTAssertEqual(AutomationEngine.interpolate(from: 20, to: 100, progress: 1), 100)
     }
 
+    func testColorAutomationStageValidationKeyAndInterpolation() throws {
+        var stage = AutomationStage(id: UUID(), minuteOfDay: 20 * 60, brightness: 50, temperature: 100,
+                                    transitionMinutes: 5, color: StageColor(red: 255, green: 0, blue: 0))
+        var plan = AutomationPlan(id: UUID(), name: "Barva", isEnabled: true, targetIDs: ["light:A"], stages: [stage])
+        try plan.validate()
+
+        let start = Date(timeIntervalSince1970: 1_000)
+        let white = AutomationStage(id: stage.id, minuteOfDay: stage.minuteOfDay, brightness: 50, temperature: 100,
+                                    transitionMinutes: 5)
+        XCTAssertNotEqual(ActiveStage(stage: stage, start: start).key, ActiveStage(stage: white, start: start).key)
+
+        plan.stages[0].brightness = 5
+        XCTAssertThrowsError(try plan.validate())
+        stage.color = StageColor(red: 256, green: 0, blue: 0)
+        plan.stages = [stage]
+        XCTAssertThrowsError(try plan.validate())
+
+        XCTAssertEqual(AutomationEngine.interpolate(from: StageColor(red: 0, green: 100, blue: 255),
+                                                    to: StageColor(red: 100, green: 0, blue: 255), progress: 0.5),
+                       StageColor(red: 50, green: 50, blue: 255))
+
+        let legacy = try JSONEncoder().encode(white)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: legacy) as? [String: Any])
+        json.removeValue(forKey: "color")
+        let decoded = try JSONDecoder().decode(AutomationStage.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(decoded.color)
+    }
+
     func testLibraryResolvesAutomationTargetsAndMigratesOldData() throws {
         let first = ImportedLight(name: "A", mac: "11:22:33:44:55:66", meshID: 1, type: "a.tlmesh.b")
         let second = ImportedLight(name: "B", mac: "11:22:33:44:55:77", meshID: 2, type: "a.zigbee.b")
@@ -1125,8 +1215,16 @@ final class AwoxMeshProtocolTests: XCTestCase {
         var onSetting: (@MainActor (AwoxLightSetting) async -> Void)?
         var onConnection: (@MainActor () -> Void)?
         var events: [String] = []
+        var hangConnection = false
+        var connectDelay: UInt64 = 0
+        var powerAt: Date?
+        var abandoned = false
         var statusPolicy = LightStatusPolicy()
         var statusRefreshesScheduled = 0
+
+        func abandonPendingConnection() {
+            if !isAuthenticated { abandoned = true }
+        }
 
         func beginCommandBatch(_ id: UUID) {
             statusPolicy.beginCommandBatch(id)
@@ -1140,12 +1238,16 @@ final class AwoxMeshProtocolTests: XCTestCase {
             onConnection?()
             guard !isAuthenticated else { return }
             guard allowReconnect else { throw Failure.connection }
+            while hangConnection && !abandoned { try await Task.sleep(nanoseconds: 10_000_000) }
+            if connectDelay > 0 { try await Task.sleep(nanoseconds: connectDelay) }
+            if abandoned { throw Failure.connection }
             events.append("connect")
             if failConnection { throw Failure.connection }
             isAuthenticated = true
         }
 
         func setPower(_ isOn: Bool) async throws {
+            powerAt = Date()
             events.append(isOn ? "on" : "off")
             if failPower { throw Failure.connection }
         }

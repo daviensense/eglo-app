@@ -140,8 +140,18 @@ final class LibraryStore: ObservableObject {
     private let account = "awox-light-library-v1"
 
     init() {
+        reload()
+    }
+
+    /// Retries a failed load, for example when the process started before the first unlock after a restart.
+    func reloadIfFailed() {
+        if error != nil { reload() }
+    }
+
+    private func reload() {
         do {
             try load()
+            error = nil
             WidgetSnapshot(library: library).save()
         } catch {
             self.error = error.localizedDescription
@@ -241,6 +251,10 @@ final class LibraryStore: ObservableObject {
             throw LibraryError.invalidResponse("Uložená knihovna má neplatný formát.")
         }
         library = try JSONDecoder().decode(LightLibrary.self, from: data)
+        // Items stored by older builds are readable only while unlocked; background runs need them after first unlock.
+        SecItemUpdate(query as CFDictionary, [
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ] as CFDictionary)
     }
 
     private func save(_ value: LightLibrary) throws {

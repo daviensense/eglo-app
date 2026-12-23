@@ -191,8 +191,7 @@ progress must be started again. A competing app may still hold a lamp's connecti
 reconnection is not guaranteed until that app releases it.
 
 Experimental status readback requests a fresh snapshot after authentication (including
-launch and reconnection), when **Načíst stav** / the group's refresh button is tapped,
-and once after the complete command queue has drained followed by one second of inactivity.
+launch and reconnection) and once after the complete command queue has drained followed by one second of inactivity.
 Multi-setting scenes and white-mode changes finish before that inactivity interval begins.
 There is no periodic polling. New commands cancel the pending snapshot and suppress
 incoming reports from the time they are queued until the inactivity interval ends, so
@@ -241,8 +240,9 @@ unavailable or unpaired members. Reconnection continues independently, and newly
 members receive subsequent commands; missed commands are not replayed. The app reports
 partial failures, but Bluetooth scheduling and device firmware prevent guaranteeing
 simultaneous reaction or successful delivery. Check the lights after a group action. The
-group screen shows each member's last readback and fills shared power/settings controls
-only when the members agree. It does not average differing values.
+group screen fills shared power/settings controls
+only when the members agree. It does not average differing values. The light and group screens
+have no status text rows, so changing readbacks never move the layout.
 
 The bottom of each **Bílé** and **Barevné** tab lists shared scenes for that mode. Set or
 read the brightness and white temperature / RGB colour, then use **Uložit aktuální nastavení
@@ -261,20 +261,34 @@ that member and is reported using the existing single-light/group error handling
   background follows the scene colour (RGB colour, or cool-to-warm for white scenes). The widget's choices come from
   a non-secret snapshot (names and scene colours) in the App Group `group.cz.eglo.lights`. The widget briefly shows
   the delivery result, including partially available groups. Credentials stay in the
-  Keychain and BLE runs in the app process. Sideloading tools must support App Groups, otherwise the pickers stay
-  empty. iOS requires an unlocked device for widget buttons.
+  Keychain and BLE runs in the app process. Sideloading tools must support App Groups, otherwise the extension
+  may not install or the pickers stay empty (the widget then says so). With a free Apple ID in Sideloadly, keep
+  app extensions enabled in the advanced options; a paid developer account or AltStore/SideStore is more reliable.
+  iOS requires an unlocked device for widget buttons.
 - **Siri/Shortcuts**: the action **Spustit scénu** takes a light/group and a scene; "Run <scene> with EGLO" works out
   of the box. For your own command, add the action in the Shortcuts app and name the shortcut; its name is the
-  phrase. Siri does not accept Czech phrases for App Shortcuts.
-- **Automation plans** (**Moje světla → Automatizace**): stages with a start time, target brightness and white
-  temperature and a smooth transition length. A stage ramps from the light's current values (read over BLE) to the
-  targets; a later wake-up resumes the ramp using elapsed time. The app requests a follow-up wake-up during an
+  phrase. Siri does not accept Czech phrases for App Shortcuts. The intents are compiled only into the app (not
+  the widget extension), so iOS runs them in the app process, launching it in the background when needed, also
+  with the phone locked. The library is stored with `AfterFirstUnlockThisDeviceOnly`; items saved by older
+  builds are migrated on the next unlocked launch. After a restart the phone must be unlocked once. Unlike in the
+  app, the lights are not connected yet when Siri runs, so a run connects only the targeted lights (in parallel,
+  retrying a hung connection after 5 s and giving up on an unreachable one after 20 s). To make a group light up
+  at once, lights that become ready within 0.5 s of the first one all receive the scene together. Lights still
+  connecting then get 4 more seconds and receive the scene as soon as they connect; after that the run ends.
+  If the last lights are unreachable, Siri reports them as unavailable. The intent succeeds (fully or partly)
+  when at least one light was reached.
+- **Automation plans** (**Moje světla → Automatizace**): stages with a start time, target brightness and either a
+  white temperature or an RGB colour (switch **Bílé/Barevné** per stage) and a smooth transition length. A stage
+  ramps from the light's current values (read over BLE) to the
+  targets; a later wake-up resumes the ramp using elapsed time. If the light is currently in another mode
+  than the stage, the stage is applied directly. The app requests a follow-up wake-up (background refresh and
+  processing tasks) during an
   unfinished ramp and checks reachability periodically otherwise. It queues a BLE connection only for lights
   not known to be reachable and releases the connection after each run. Once it detects a light return after an
   outage, it restarts the active transition. A quick power cycle between checks can go unnoticed.
   iOS does not guarantee the timing or delivery of background wake-ups: a ramp may pause or jump ahead.
-  A Shortcuts personal automation (Time of Day, *Run Immediately*) with **Použít plány světel** can request a
-  run independently of the app's background schedule.
+  A Shortcuts personal automation (Time of Day, *Run Immediately*) with **Použít plány světel** is the only
+  way to run a plan at an exact time while the app is not running; create one for each stage start.
 
 On/Off, brightness, relative white temperature and RGB use the classic Telink and Connect.Z
 packet formats. The single brightness slider uses the selected **Bílé** or **Barevné**

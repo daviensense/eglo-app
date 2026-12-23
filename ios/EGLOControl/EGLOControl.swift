@@ -92,7 +92,9 @@ struct SceneWidgetView: View {
             .buttonStyle(.plain)
             .containerBackground(scene.tint.gradient, for: .widget)
         } else {
-            Text("Podrž widget a vyber světlo a scénu.")
+            Text(WidgetSnapshot.isSharedStorageAvailable
+                 ? "Podrž widget a vyber světlo a scénu."
+                 : "Widget nemá přístup k App Group. Podepiš aplikaci účtem, který App Groups podporuje.")
                 .font(.caption)
                 .containerBackground(.fill.tertiary, for: .widget)
         }

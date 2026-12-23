@@ -1,5 +1,6 @@
 import AppIntents
 import SwiftUI
+import UIKit
 
 @MainActor
 struct AutomationSections: View {
@@ -48,7 +49,7 @@ struct AutomationSections: View {
             } header: {
                 Text("Automatizace")
             } footer: {
-                Text("iOS nezaručuje přesné spuštění na pozadí. Plán se použije při otevření aplikace, po zapnutí světla, při úloze na pozadí nebo z osobní automatizace v Zkratkách (akce Použít plány světel).")
+                Text("iOS nespustí aplikaci na pozadí přesně v zadaný čas. Pro spolehlivé spuštění i při zamčeném telefonu a vypnuté aplikaci vytvoř v Zkratkách osobní automatizaci (Čas dne, Spustit ihned) s akcí Použít plány světel pro začátek každé fáze. Plán se použije také při otevření aplikace, po zapnutí světla nebo z úlohy na pozadí.")
                     .font(.caption2).textCase(nil)
             }
             Section {
@@ -108,12 +109,23 @@ struct AutomationEditor: View {
                     ForEach($plan.stages) { $stage in
                         VStack(alignment: .leading, spacing: 8) {
                             DatePicker("Začátek", selection: timeBinding($stage), displayedComponents: .hourAndMinute)
+                            Picker("Světlo", selection: colorModeBinding($stage)) {
+                                Text("Bílé").tag(false)
+                                Text("Barevné").tag(true)
+                            }
+                            .pickerStyle(.segmented)
                             Text("Jas: \(stage.brightness) %")
                             Slider(value: Binding(get: { Double(stage.brightness) },
-                                                  set: { stage.brightness = Int($0) }), in: 1...100, step: 1)
-                            Text("Teplota bílé: \(stage.temperature) %")
-                            Slider(value: Binding(get: { Double(stage.temperature) },
-                                                  set: { stage.temperature = Int($0) }), in: 0...100, step: 1)
+                                                  set: { stage.brightness = Int($0) }),
+                                   in: Double(stage.color == nil ? 1 : AutomationStage.minimumColorBrightness)...100,
+                                   step: 1)
+                            if stage.color == nil {
+                                Text("Teplota bílé: \(stage.temperature) %")
+                                Slider(value: Binding(get: { Double(stage.temperature) },
+                                                      set: { stage.temperature = Int($0) }), in: 0...100, step: 1)
+                            } else {
+                                ColorPicker("Barva", selection: colorBinding($stage), supportsOpacity: false)
+                            }
                             Stepper("Plynulý přechod: \(stage.transitionMinutes) min",
                                     value: $stage.transitionMinutes, in: 0...180)
                         }
@@ -126,7 +138,7 @@ struct AutomationEditor: View {
                 } header: {
                     Text("Fáze")
                 } footer: {
-                    Text("Každá fáze mění jas a teplotu z aktuální hodnoty na zvolenou. Po zjištěném návratu světla se přechod spustí znovu. Na pozadí může iOS přechod pozdržet nebo přerušit.")
+                    Text("Každá fáze plynule mění jas a teplotu bílé, nebo u barevné fáze jas a barvu, z aktuální hodnoty na zvolenou. Po zjištěném návratu světla se přechod spustí znovu. Na pozadí může iOS přechod pozdržet nebo přerušit.")
                         .font(.caption2).textCase(nil)
                 }
             }
@@ -148,6 +160,38 @@ struct AutomationEditor: View {
                 Button("OK", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
         }
+    }
+
+    private func colorModeBinding(_ stage: Binding<AutomationStage>) -> Binding<Bool> {
+        Binding(
+            get: { stage.wrappedValue.color != nil },
+            set: { isColor in
+                if isColor {
+                    stage.wrappedValue.color = stage.wrappedValue.color ?? StageColor(red: 255, green: 140, blue: 0)
+                    stage.wrappedValue.brightness = max(stage.wrappedValue.brightness,
+                                                        AutomationStage.minimumColorBrightness)
+                } else {
+                    stage.wrappedValue.color = nil
+                }
+            }
+        )
+    }
+
+    private func colorBinding(_ stage: Binding<AutomationStage>) -> Binding<Color> {
+        Binding(
+            get: {
+                let color = stage.wrappedValue.color ?? StageColor(red: 255, green: 255, blue: 255)
+                return Color(red: Double(color.red) / 255, green: Double(color.green) / 255,
+                             blue: Double(color.blue) / 255)
+            },
+            set: { newValue in
+                var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+                UIColor(newValue).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+                stage.wrappedValue.color = StageColor(red: Int((red * 255).rounded()),
+                                                      green: Int((green * 255).rounded()),
+                                                      blue: Int((blue * 255).rounded()))
+            }
+        )
     }
 
     private func timeBinding(_ stage: Binding<AutomationStage>) -> Binding<Date> {

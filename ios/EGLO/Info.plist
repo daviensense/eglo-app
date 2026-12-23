@@ -6,10 +6,12 @@
 	<array>
 		<string>bluetooth-central</string>
 		<string>fetch</string>
+		<string>processing</string>
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>cz.eglo.lights.automation</string>
+		<string>cz.eglo.lights.automation.processing</string>
 	</array>
 </dict>
 </plist>
